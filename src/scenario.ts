@@ -1,4 +1,5 @@
-export type Attribute = "力量" | "敏捷" | "体质" | "智力" | "魅力" | "感知" | "魔力回路";
+export const attributeNames = ["力量", "敏捷", "体质", "智力", "魅力", "感知", "魔力回路"] as const;
+export type Attribute = typeof attributeNames[number];
 
 export interface Actor {
   id: string;
@@ -23,6 +24,25 @@ export interface InvestigationSource {
   skill: string;
   difficulty: number;
   circumstance: number;
+  locationId?: string;
+}
+
+export interface CityLocation {
+  id: string;
+  name: string;
+}
+
+export interface CityPlan {
+  seed: string;
+  startLocationId: string;
+  locations: readonly CityLocation[];
+  routes: readonly { from: string; to: string; turns: number }[];
+  contender: {
+    id: string;
+    name: string;
+    trueName: string;
+    searchLocationId: string;
+  } & ({ goal: "guard" } | { goal: "survey"; followLocationId: string });
 }
 
 export interface Scenario {
@@ -31,8 +51,9 @@ export interface Scenario {
   opening: string;
   startingCommandSeals: number;
   player: Actor;
-  servant: { name: string; className: string; ability: string };
-  rival: { id: string; name: string; motive: string };
+  servant: { name: string; className: string; ability: string; assistSkills?: readonly string[] };
+  rival: { id: string; name: string; motive: string; trueName?: string };
+  cityPlan?: CityPlan;
   pact: { evidenceId: string; playerPromise: string; rivalPromise: string };
   sources: InvestigationSource[];
   clues: Clue[];
@@ -49,7 +70,10 @@ export const demo: Scenario = {
     attributes: { 力量: 0, 敏捷: 1, 体质: 0, 智力: 1, 魅力: 1, 感知: 2, 魔力回路: 2 },
     trainedSkills: ["观察", "交涉", "历史知识", "魔术"],
   },
-  servant: { name: "张衡", className: "Caster", ability: "以浑天仪观察异常魔力走向" },
+  servant: {
+    name: "张衡", className: "Caster", ability: "以浑天仪观察异常魔力走向",
+    assistSkills: ["观察", "魔术"],
+  },
   rival: { id: "rival", name: "沈栖迟", motive: "在圣杯显现前寻找可以合作的御主" },
   pact: {
     evidenceId: "meeting-token",

@@ -81,7 +81,7 @@ test("低骰错过线索，重开存档并重提交时只保留一次结算", (c
   }
 
   using resumed = openGame(databasePath, () => { throw new Error("存档重试应当复用骰点"); });
-  assert.equal(resumed.getGame(firstResult.game.id).schemaVersion, 1);
+  assert.equal(resumed.getGame(firstResult.game.id).schemaVersion, 2);
   assert.deepEqual(resumed.resolveAction(firstResult.game.id, firstResult.actionId), firstResult);
   assert.throws(() => resumed.resolveAction(firstResult.game.id, staleId), { code: "stale-action" });
   assert.equal(resumed.getGame(firstResult.game.id).turn, 1);

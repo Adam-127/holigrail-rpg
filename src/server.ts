@@ -18,6 +18,7 @@ const publicFiles: [string, string, string][] = [
   ["/", "index.html", "text/html; charset=utf-8"],
   ["/style.css", "style.css", "text/css; charset=utf-8"],
   ["/play.js", "play.js", "text/javascript; charset=utf-8"],
+  ["/character.js", "character.js", "text/javascript; charset=utf-8"],
 ];
 const files = new Map(publicFiles.map(([route, name, contentType]) => [
   route,

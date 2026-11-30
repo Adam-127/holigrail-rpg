@@ -1,4 +1,4 @@
-import type { Actor, Attribute, Scenario } from "./scenario.ts";
+import type { Actor, Attribute, InvestigationSource, Scenario } from "./scenario.ts";
 
 export class RuleError extends Error {
   readonly code: "invalid-action" | "not-found" | "stale-action";
@@ -10,7 +10,8 @@ export class RuleError extends Error {
 }
 
 export type PlayerIntent =
-  | { kind: "investigate"; sourceId: string }
+  | { kind: "move"; locationId: string }
+  | { kind: "investigate"; sourceId: string; assisted?: true }
   | { kind: "respond" }
   | { kind: "withdraw" }
   | { kind: "negotiate"; offer: Offer }
@@ -19,7 +20,9 @@ export type PlayerIntent =
   | { kind: "wait" };
 
 export type RivalMove = "invite" | "pressure";
-export type ActionIntent = PlayerIntent | { kind: "rival-contact"; move: RivalMove };
+export type PatrolMove = "secure" | "observe";
+export type ActionIntent = PlayerIntent | { kind: "rival-contact"; move: RivalMove } | { kind: "rival-follow-up" }
+  | { kind: "contender-patrol"; move: PatrolMove };
 
 export interface Check {
   ability: Attribute;
@@ -45,7 +48,7 @@ export interface CheckResult {
 export interface SceneEvent {
   kind: "clue-discovered" | "clue-missed" | "rival-contacted" | "contact-answered" | "retreated"
     | "pact-agreed" | "pact-kept" | "pact-broken" | "pact-expired" | "offer-refused" | "truce"
-    | "resource-spent" | "waited";
+    | "resource-spent" | "waited" | "moved" | "contender-patrol" | "rival-followed-up" | "servant-assisted";
   participants: string[];
   turn: number;
   narrative: string;
@@ -60,6 +63,12 @@ export interface SceneState {
   commandSeals: number;
   triedOffers: Offer[];
   pact: Pact | null;
+  locationId?: string;
+  patrolLocationId?: string;
+  patrolStrength?: number;
+  patrolAdvanced?: boolean;
+  rivalFollowedUp?: boolean;
+  servantAssisted?: boolean;
   ending: "retreated" | "allied" | "truce" | null;
 }
 
@@ -116,7 +125,7 @@ interface SettlementContext extends RuleContext {
 }
 
 interface ActionRule<Intent extends ActionIntent> {
-  actor?: "rival";
+  actor?: "rival" | "contender";
   suggestions?(context: RuleContext): PlayerIntent[];
   plan(context: RuleContext, intent: Intent): Omit<ActionPreview, "id">;
   apply(context: SettlementContext, intent: Intent): void;
@@ -139,7 +148,7 @@ function step(label: string, risk: string, timeCost = 1) {
 
 function offerUnavailable({ scenario, state }: RuleContext, offer: Offer): string | null {
   if (!Object.hasOwn(offers, offer)) return "当前没有这项交涉方式。";
-  if (state.contact !== "answered" || state.pact || state.triedOffers.includes(offer)) {
+  if (state.contact !== "answered" || state.pact?.status === "active" || state.triedOffers.includes(offer)) {
     return "当前局面无法提出这个条件。";
   }
   if (offer === "evidence" && !state.clueIds.includes(scenario.pact.evidenceId)) return "还缺少对方认可的证据。";
@@ -149,6 +158,35 @@ function offerUnavailable({ scenario, state }: RuleContext, offer: Offer): strin
 
 export function rivalCanAct(state: SceneState, turn = state.turn): boolean {
   return !state.ending && state.contact === "watching" && turn >= 2;
+}
+
+export function rivalCanFollowUp(scenario: Scenario, state: SceneState): boolean {
+  return Boolean(scenario.cityPlan) && !state.ending && state.contact !== "watching"
+    && state.pact?.status !== "active" && !state.rivalFollowedUp && state.turn >= 4
+    && (state.contact === "offered" || !state.triedOffers.includes("goodwill"));
+}
+
+export function contenderCanAct(scenario: Scenario, state: SceneState, turn = state.turn): boolean {
+  return Boolean(scenario.cityPlan) && !state.ending && !state.patrolAdvanced
+    && turn >= (state.patrolLocationId ? 4 : 2);
+}
+
+function nearbyLocations({ scenario, state }: RuleContext) {
+  const plan = scenario.cityPlan;
+  if (!plan || !state.locationId) return [];
+  return plan.routes.flatMap(({ from, to, turns }) => {
+    const target = from === state.locationId ? to : to === state.locationId ? from : null;
+    const location = plan.locations.find(({ id }) => id === target);
+    return location ? [{ location, turns }] : [];
+  });
+}
+
+function sourceAvailable(state: SceneState, { id, locationId }: InvestigationSource): boolean {
+  return !state.triedSources.includes(id) && (!locationId || state.locationId === locationId);
+}
+
+function canAssist({ scenario, state }: RuleContext, source: InvestigationSource): boolean {
+  return !state.servantAssisted && (scenario.servant.assistSkills?.includes(source.skill) ?? false);
 }
 
 function parties(scenario: Scenario): string[] {
@@ -180,35 +218,64 @@ function updatePact({ scenario, next, state, emit }: SettlementContext, status: 
 const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } = {
   investigate: {
     suggestions: ({ scenario, state }) => scenario.sources
-      .filter(({ id }) => !state.triedSources.includes(id))
-      .map(({ id }) => ({ kind: "investigate", sourceId: id })),
-    plan({ scenario, state }, { sourceId }) {
+      .filter((source) => sourceAvailable(state, source))
+      .flatMap((source): PlayerIntent[] => {
+        const plain = { kind: "investigate", sourceId: source.id } as const;
+        return canAssist({ scenario, state }, source) ? [plain, { ...plain, assisted: true }] : [plain];
+      }),
+    plan({ scenario, state }, { sourceId, assisted }) {
       const source = scenario.sources.find(({ id }) => id === sourceId);
-      if (!source || state.triedSources.includes(source.id)) {
-        throw new RuleError("invalid-action", "这个调查来源已用过或不可用，请尝试另一条路线。");
+      if (!source || !sourceAvailable(state, source)) {
+        throw new RuleError("invalid-action", "这个调查来源在当前地点不可用或已用过，请尝试另一条路线。");
       }
+      if (assisted && !canAssist({ scenario, state }, source)) throw new RuleError("invalid-action", "英灵无法协助这次调查。");
+      const patrolled = state.patrolLocationId !== undefined && source.locationId === state.patrolLocationId;
+      const interference = patrolled ? state.patrolStrength ?? 2 : 0;
+      const risk = source.risk
+        + (interference ? `对手使魔会干扰调查，情境修正减 ${interference} 点。` : "")
+        + (assisted ? "消耗本局一次英灵协助，情境修正加 2 点。" : "");
       return {
-        label: source.label, risk: source.risk, timeCost: 1,
-        check: makeCheck(scenario.player, source.attribute, source.skill, source.difficulty, source.circumstance),
+        label: assisted ? `请${scenario.servant.name}协助 · ${source.label}` : source.label, risk, timeCost: 1,
+        check: makeCheck(scenario.player, source.attribute, source.skill, source.difficulty,
+          source.circumstance - interference + (assisted ? 2 : 0)),
       };
     },
-    apply({ scenario, state, next, check, emit }, { sourceId }) {
+    apply({ scenario, state, next, check, emit }, { sourceId, assisted }) {
       const source = scenario.sources.find(({ id }) => id === sourceId);
       const clue = scenario.clues.find(({ id }) => id === source?.clueId);
       if (!source || !clue || !check) throw new Error("调查场景缺少规则资料。");
       next.triedSources = [...state.triedSources, source.id];
-      if (!check.success) {
+      if (check.success) {
+        if (!state.clueIds.includes(clue.id)) next.clueIds = [...state.clueIds, clue.id];
+        emit("clue-discovered", clue.detail);
+      } else {
         emit("clue-missed", source.missed);
-        return;
       }
-      if (!state.clueIds.includes(clue.id)) next.clueIds = [...state.clueIds, clue.id];
-      emit("clue-discovered", clue.detail);
+      if (assisted) {
+        next.servantAssisted = true;
+        emit("servant-assisted", `${scenario.servant.name}协助了调查，已使用本局的协助机会。`, [scenario.player.id, "servant"]);
+      }
+    },
+  },
+  move: {
+    suggestions: (context) => nearbyLocations(context).map(({ location }) => ({ kind: "move", locationId: location.id })),
+    plan(context, { locationId }) {
+      const route = nearbyLocations(context).find(({ location }) => location.id === locationId);
+      if (!route) throw new RuleError("invalid-action", "这里只能前往相邻地点。");
+      return step(`前往${route.location.name} · ${route.turns} 时段`, `移动消耗 ${route.turns} 个时段，其他阵营会推进。`, route.turns);
+    },
+    apply({ scenario, next, emit }, { locationId }) {
+      const location = scenario.cityPlan?.locations.find(({ id }) => id === locationId);
+      if (!location) throw new Error("移动目标地点缺失。");
+      next.locationId = locationId;
+      emit("moved", `你和${scenario.servant.name}到达${location.name}。`);
     },
   },
   respond: {
     suggestions: ({ state }) => state.contact === "offered" ? [{ kind: "respond" }] : [],
     plan({ scenario, state }) {
       if (state.contact !== "offered") throw new RuleError("invalid-action", "当前没有可以回应的邀约。");
+      if (state.rivalFollowedUp) return step(`赴${scenario.rival.name}的约`, "对方派来的使魔已到场，可以就地接触。", 0);
       return step(`赴${scenario.rival.name}的约`, "赴约需一个时段，你将与另一位御主正面接触。");
     },
     apply({ scenario, next, emit }) {
@@ -227,7 +294,8 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       const risk = cost
         ? "交涉需一个时段。成交会消耗一道令咒，失败会失去这次出价机会。"
         : "交涉需一个时段。失败会失去这次出价机会。";
-      return { label, risk, timeCost: 1, check: makeCheck(context.scenario.player, "魅力", "交涉", difficulty) };
+      const concession = offer === "goodwill" && context.state.rivalFollowedUp ? 2 : 0;
+      return { label, risk, timeCost: 1, check: makeCheck(context.scenario.player, "魅力", "交涉", difficulty - concession) };
     },
     apply(context, { offer }) {
       const { scenario, state, next, check, emit } = context;
@@ -300,6 +368,44 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       emit("rival-contacted", narrative, [scenario.rival.id, scenario.player.id]);
     },
   },
+  "rival-follow-up": {
+    actor: "rival",
+    plan({ scenario, state }) {
+      if (!rivalCanFollowUp(scenario, state)) throw new RuleError("invalid-action", "此时对手没有新的接触条件。");
+      return step(`${scenario.rival.name}提出新的接触条件`, "", 0);
+    },
+    apply({ scenario, state, next, emit }) {
+      next.rivalFollowedUp = true;
+      const action = state.contact === "offered"
+        ? "派使魔亲自前来。现在可以就地回应邀约，省去赴约的时段。"
+        : "愿意放宽短暂停战的条件，交涉难度降低 2 点。";
+      emit("rival-followed-up", `${scenario.rival.name}${action}`, [scenario.rival.id, scenario.player.id]);
+    },
+  },
+  "contender-patrol": {
+    actor: "contender",
+    plan({ scenario, state }) {
+      if (!contenderCanAct(scenario, state) || !scenario.cityPlan) {
+        throw new RuleError("invalid-action", "对方当前无法派出使魔。");
+      }
+      return step(`${scenario.cityPlan.contender.name}派出使魔`, "", 0);
+    },
+    apply({ scenario, state, next, emit }, { move }) {
+      const plan = scenario.cityPlan;
+      const contender = plan?.contender;
+      const followUp = Boolean(state.patrolLocationId);
+      const target = followUp && contender?.goal === "survey" ? contender.followLocationId : contender?.searchLocationId;
+      const site = plan?.locations.find(({ id }) => id === target);
+      if (!contender || !site) throw new Error("第二阵营的巡守目标缺失。");
+      next.patrolLocationId = site.id;
+      next.patrolAdvanced = followUp;
+      next.patrolStrength = (move === "secure" ? 2 : 1) + (followUp && contender.goal === "guard" ? 1 : 0);
+      const action = followUp
+        ? contender.goal === "guard" ? "增派使魔守住已知节点" : "把使魔调往另一处已知的回响"
+        : contender.goal === "guard" ? "让使魔驻守查到的结界节点" : "让使魔追查已经发现的魔力回响";
+      emit("contender-patrol", `${contender.name}${action}。${site.name}的调查情境修正减 ${next.patrolStrength} 点。`, [contender.id]);
+    },
+  },
 };
 
 function ruleFor<Intent extends ActionIntent>(intent: Intent): ActionRule<Intent> {
@@ -327,8 +433,9 @@ export function prepareAction(
   id: string,
 ): PreparedAction {
   const rule = ruleFor(intent);
-  const controller = rule.actor === "rival" ? scenario.rival : scenario.player;
-  if (actorId !== controller.id || state.ending) {
+  const controller = rule.actor === "contender" ? scenario.cityPlan?.contender
+    : rule.actor === "rival" ? scenario.rival : scenario.player;
+  if (!controller || actorId !== controller.id || state.ending) {
     throw new RuleError("invalid-action", "当前角色无法执行这项行动。");
   }
   return {

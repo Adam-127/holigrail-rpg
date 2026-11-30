@@ -1,5 +1,5 @@
 export interface ModelRequest {
-  task: "player-action" | "rival-action" | "narration";
+  task: "player-action" | "rival-action" | "narration" | "background-tags";
   instructions: string;
   context: object;
 }

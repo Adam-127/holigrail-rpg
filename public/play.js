@@ -1,7 +1,13 @@
+import { bindCharacterBuilder } from "./character.js";
+
 const elements = Object.fromEntries([
-  "new-game", "city", "scene", "chronicle", "ending", "preview", "preview-title", "preview-risk", "preview-check",
+  "new-game", "new-city", "edit-character", "city", "scene", "chronicle", "ending", "preview", "preview-title", "preview-risk", "preview-check",
   "confirm-action", "cancel-action", "action-form", "action-text", "send-action", "model-status",
   "choices", "message", "retry-story", "state", "clues", "pact", "pact-info", "metrics", "metrics-info",
+  "character-sheet", "character-sheet-info",
+  "city-details", "city-places", "city-opponents", "city-dialog", "city-form", "city-seed", "city-reuse-option",
+  "city-reuse", "city-error", "close-city", "confirm-city",
+  "browse-saves", "saves-dialog", "close-saves", "saves-list", "saves-error",
 ].map((id) => [id, document.getElementById(id)]));
 
 const savedGameKey = "holigrail.game";
@@ -48,6 +54,12 @@ function updateControls() {
   elements["action-form"].hidden = !view || Boolean(view.ending) || showPreview;
   elements.choices.hidden = !view || Boolean(view.ending) || showPreview;
   elements["new-game"].disabled = busy;
+  elements["new-city"].disabled = busy;
+  elements["confirm-city"].disabled = busy;
+  elements["close-city"].disabled = busy;
+  elements["browse-saves"].disabled = busy;
+  elements["close-saves"].disabled = busy;
+  elements["edit-character"].disabled = busy;
   elements["confirm-action"].disabled = busy;
   elements["cancel-action"].disabled = busy || Boolean(pending);
   elements["send-action"].disabled = busy || !modelEnabled;
@@ -55,6 +67,7 @@ function updateControls() {
   elements["retry-story"].disabled = busy;
   elements["retry-story"].hidden = !retryStory;
   for (const button of elements.choices.querySelectorAll("button")) button.disabled = busy;
+  for (const button of elements["saves-list"].querySelectorAll("button")) button.disabled = busy;
 }
 
 function render() {
@@ -85,14 +98,38 @@ function render() {
     ["时段", String(view.turn)],
     ["御主", view.player.name],
     ["英灵", `${view.servant.name} · ${view.servant.className}`],
+    ["英灵能力", view.servant.ability],
+    ...(view.servant.assistSkills?.length ? [["调查协助", view.servantAssistAvailable
+      ? `本局可用一次 · ${view.servant.assistSkills.join("、")}` : "本局已使用"]] : []),
     ["令咒", String(view.commandSeals)],
+    ...(view.cityRun ? [["开局种子", view.cityRun.seed]] : []),
   ]);
+  elements["character-sheet"].hidden = !view.character;
+  if (view.character) {
+    const { card } = view.character;
+    fillFacts(elements["character-sheet-info"], [
+      ["属性", Object.entries(card.attributes).map(([name, value]) => `${name} ${value}`).join("、")],
+      ["受训技能", card.trainedSkills.join("、")],
+      ["背景标签", card.tags.join("、") || "无"],
+      ["背景", card.background],
+    ]);
+  }
   elements.clues.replaceChildren();
   if (!view.clues.length) write(elements.clues, "li", "尚未确认线索", "muted");
   for (const clue of view.clues) {
     const item = write(elements.clues, "li", "");
     write(item, "strong", clue.title);
     write(item, "p", clue.detail);
+  }
+  elements["city-details"].hidden = !view.cityRun;
+  if (view.cityRun) {
+    elements["city-places"].replaceChildren();
+    for (const place of view.cityRun.locations) {
+      const here = view.cityRun.current.id === place.id;
+      const item = write(elements["city-places"], "li", here ? `${place.name}（当前）` : place.name);
+      if (here) item.setAttribute("aria-current", "location");
+    }
+    fillFacts(elements["city-opponents"], view.cityRun.rivals.map(({ name, status }) => [name, status]));
   }
   elements.pact.hidden = !view.pact;
   if (view.pact) fillFacts(elements["pact-info"], [
@@ -140,13 +177,32 @@ async function run(operation) {
   }
 }
 
-async function startGame() {
-  const next = await api("/api/games", {});
+function showGame(next) {
   localStorage.setItem(savedGameKey, next.id);
   sessionStorage.setItem(savedGameKey, next.id);
   view = next;
   preview = pending = retryStory = undefined;
+  const latest = view.history.findLast(({ actorId }) => actorId === view.player.id);
+  if (modelEnabled && latest && !latest.narration) retryStory = latest.actionId;
   render();
+}
+
+async function startGame(payload = {}) {
+  showGame(await api("/api/games", payload));
+}
+
+async function resumeGame(id) {
+  showGame(await api(`/api/games/${id}`));
+}
+
+async function recoverConfirmedAction() {
+  const confirmed = localStorage.getItem(actionStorageKey(view.id));
+  if (!confirmed) return;
+  try {
+    await resolveAction(confirmed);
+  } catch (error) {
+    elements.message.textContent = error.message;
+  }
 }
 
 async function prepare(payload) {
@@ -188,6 +244,82 @@ async function resolveAction(actionId) {
 }
 
 elements["new-game"].addEventListener("click", () => run(startGame));
+elements["new-city"].addEventListener("click", () => {
+  elements["city-error"].hidden = true;
+  elements["city-seed"].value = "";
+  elements["city-reuse-option"].hidden = !view?.character;
+  elements["city-reuse"].checked = Boolean(view?.character);
+  elements["city-dialog"].showModal();
+});
+elements["close-city"].addEventListener("click", () => elements["city-dialog"].close());
+elements["city-dialog"].addEventListener("cancel", (event) => {
+  if (busy) event.preventDefault();
+});
+elements["city-form"].addEventListener("submit", (event) => {
+  event.preventDefault();
+  run(async () => {
+    const request = { mode: "city", seed: elements["city-seed"].value };
+    if (elements["city-reuse"].checked && view?.character) request.character = view.character.card;
+    try {
+      await startGame(request);
+      elements["city-dialog"].close();
+    } catch (error) {
+      elements["city-error"].textContent = error.message;
+      elements["city-error"].hidden = false;
+    }
+  });
+});
+function useSave(operation) {
+  run(async () => {
+    elements["saves-error"].hidden = true;
+    try {
+      await operation();
+    } catch (error) {
+      elements["saves-error"].textContent = error.message;
+      elements["saves-error"].hidden = false;
+    }
+  });
+}
+
+elements["browse-saves"].addEventListener("click", () => {
+  const list = elements["saves-list"];
+  list.replaceChildren();
+  elements["saves-dialog"].showModal();
+  useSave(async () => {
+    const saves = await api("/api/games");
+    if (!saves.length) write(list, "li", "还没有存档。", "muted");
+    for (const save of saves) {
+      const item = write(list, "li", "");
+      if (save.unavailable) {
+        write(item, "strong", "此存档暂时无法读取");
+        write(item, "p", save.id, "muted");
+        continue;
+      }
+      const title = `${save.playerName}与${save.servantName}`;
+      write(item, "strong", title);
+      const ending = save.ending ? ` · ${endings[save.ending] ?? save.ending}` : "";
+      write(item, "p", `${save.city} · ${save.scene} · 时段 ${save.turn}${ending}`, "muted");
+      const actions = write(item, "div", "", "row");
+      const resume = write(actions, "button", "打开存档");
+      resume.type = "button";
+      resume.addEventListener("click", () => useSave(async () => {
+        await resumeGame(save.id);
+        elements["saves-dialog"].close();
+        await recoverConfirmedAction();
+      }));
+      const replay = write(actions, "button", "同开局重跑");
+      replay.type = "button";
+      replay.addEventListener("click", () => useSave(async () => {
+        showGame(await api(`/api/games/${save.id}/replay`, {}));
+        elements["saves-dialog"].close();
+      }));
+    }
+  });
+});
+elements["close-saves"].addEventListener("click", () => elements["saves-dialog"].close());
+elements["saves-dialog"].addEventListener("cancel", (event) => {
+  if (busy) event.preventDefault();
+});
 elements["action-form"].addEventListener("submit", (event) => {
   event.preventDefault();
   const text = elements["action-text"].value.trim();
@@ -196,21 +328,17 @@ elements["action-form"].addEventListener("submit", (event) => {
 elements["confirm-action"].addEventListener("click", () => run(() => resolveAction(pending ?? preview.id)));
 elements["cancel-action"].addEventListener("click", () => { preview = undefined; render(); });
 elements["retry-story"].addEventListener("click", () => run(() => narrate(retryStory)));
+bindCharacterBuilder(api, (character) => startGame({ character }), () => modelEnabled);
 
 run(async () => {
   ({ modelEnabled } = await api("/api/settings"));
   const id = sessionStorage.getItem(savedGameKey) ?? localStorage.getItem(savedGameKey);
   if (!id) return startGame();
   try {
-    view = await api(`/api/games/${id}`);
+    await resumeGame(id);
   } catch (error) {
     if (error.status !== 404) throw error;
     return startGame();
   }
-  sessionStorage.setItem(savedGameKey, view.id);
-  const latest = view.history.findLast(({ actorId }) => actorId === view.player.id);
-  if (modelEnabled && latest && !latest.narration) retryStory = latest.actionId;
-  render();
-  const confirmed = localStorage.getItem(actionStorageKey(view.id));
-  if (confirmed) await resolveAction(confirmed);
+  await recoverConfirmedAction();
 });

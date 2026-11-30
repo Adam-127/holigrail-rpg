@@ -12,7 +12,12 @@
   <header class="topbar">
     <div class="topbar-inner">
       <span class="title">圣杯战争</span>
-      <button type="button" id="new-game">新开一局</button>
+      <div class="row">
+        <button type="button" id="edit-character">创建御主</button>
+        <button type="button" id="new-city">上海战局</button>
+        <button type="button" id="browse-saves">存档</button>
+        <button type="button" id="new-game">新开一局</button>
+      </div>
     </div>
   </header>
   <div class="layout">
@@ -48,10 +53,19 @@
       <section>
         <h2>战局</h2>
         <dl id="state"></dl>
+        <details id="character-sheet" hidden>
+          <summary>御主卡</summary>
+          <dl id="character-sheet-info"></dl>
+        </details>
       </section>
       <section>
         <h2>线索</h2>
         <ul id="clues" class="clues"></ul>
+      </section>
+      <section id="city-details" hidden>
+        <h2>沿河地点</h2>
+        <ol id="city-places" class="place-list"></ol>
+        <dl id="city-opponents"></dl>
       </section>
       <section id="pact" hidden>
         <h2>盟约</h2>
@@ -63,5 +77,66 @@
       </section>
     </aside>
   </div>
+  <dialog id="character-dialog" class="character-dialog" aria-labelledby="character-title">
+    <form id="character-form" class="character-form">
+      <div class="dialog-head">
+        <h2 id="character-title">创建御主</h2>
+        <button id="close-character" type="button">返回</button>
+      </div>
+      <label class="text-field" for="character-name">御主姓名
+        <input id="character-name" name="name" type="text" autocomplete="off" required autofocus>
+      </label>
+      <fieldset>
+        <legend>属性</legend>
+        <p id="attribute-count" class="muted"></p>
+        <div id="character-attributes" class="attribute-fields"></div>
+      </fieldset>
+      <fieldset>
+        <legend>受训技能</legend>
+        <p id="skill-count" class="muted"></p>
+        <div id="character-skills" class="character-choices"></div>
+      </fieldset>
+      <label class="text-field" for="character-background">背景
+        <textarea id="character-background" name="background" rows="3" required></textarea>
+      </label>
+      <fieldset>
+        <legend>背景标签</legend>
+        <div class="row">
+          <button id="suggest-tags" type="button">建议标签</button>
+          <p id="tag-count" class="muted"></p>
+        </div>
+        <p id="tag-feedback" class="muted" role="status"></p>
+        <div id="character-tags" class="character-choices"></div>
+      </fieldset>
+      <p id="character-error" class="message" role="alert" hidden></p>
+      <div class="row">
+        <button id="summon-character" class="primary" type="submit">确认标签并召唤</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="city-dialog" class="character-dialog" aria-labelledby="city-title">
+    <form id="city-form" class="character-form">
+      <div class="dialog-head">
+        <h2 id="city-title">上海战局</h2>
+        <button id="close-city" type="button">返回</button>
+      </div>
+      <label class="text-field" for="city-seed">开局种子（可选）
+        <input id="city-seed" name="seed" type="text" maxlength="32" placeholder="留空随机生成" autocomplete="off">
+      </label>
+      <label id="city-reuse-option" hidden><input id="city-reuse" type="checkbox">沿用当前御主卡</label>
+      <p id="city-error" class="message" role="alert" hidden></p>
+      <div class="row">
+        <button id="confirm-city" class="primary" type="submit">进入战局</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="saves-dialog" class="character-dialog" aria-labelledby="saves-title">
+    <div class="dialog-head">
+      <h2 id="saves-title">本地存档</h2>
+      <button type="button" id="close-saves">返回</button>
+    </div>
+    <p id="saves-error" class="message" role="alert" hidden></p>
+    <ul id="saves-list" class="saves-list"></ul>
+  </dialog>
 </body>
 </html>

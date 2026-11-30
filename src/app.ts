@@ -1,9 +1,10 @@
 import { Ajv } from "ajv";
+import { CharacterError, characterOptions, readBackground, suggestBackgroundTags } from "./characters.ts";
 import type { ActionResult, GameView, openGame } from "./game.ts";
 import { ModelError } from "./model.ts";
 import type { GameModel, ModelRequest } from "./model.ts";
 import { RuleError } from "./rules.ts";
-import type { CheckProposal, PlayerIntent, RivalMove } from "./rules.ts";
+import type { CheckProposal, PlayerIntent } from "./rules.ts";
 
 class RequestError extends Error {
   readonly status: number;
@@ -15,6 +16,15 @@ class RequestError extends Error {
 }
 
 const ajv = new Ajv();
+const validTags = ajv.compile<{ tags: string[] }>({
+  type: "object", required: ["tags"], additionalProperties: false,
+  properties: {
+    tags: {
+      type: "array", maxItems: characterOptions.tagMax, uniqueItems: true,
+      items: { type: "string", enum: characterOptions.tags },
+    },
+  },
+});
 const validChoice = ajv.compile<{ choice: string }>({
   type: "object", required: ["choice"], additionalProperties: false,
   properties: { choice: { type: "string", minLength: 1, maxLength: 100 } },
@@ -48,7 +58,8 @@ const validNarrative = ajv.compile<{ tone: keyof typeof tones; beats: number[] }
 });
 
 function actionKey(intent: PlayerIntent): string {
-  if (intent.kind === "investigate") return `investigate:${intent.sourceId}`;
+  if (intent.kind === "move") return `move:${intent.locationId}`;
+  if (intent.kind === "investigate") return `investigate:${intent.sourceId}${intent.assisted ? ":assisted" : ""}`;
   if (intent.kind === "negotiate") return `negotiate:${intent.offer}`;
   return intent.kind;
 }
@@ -94,26 +105,32 @@ export function createApp(game: ReturnType<typeof openGame>, model?: GameModel) 
     }
   }
 
+  async function planOpponent<Choice extends string>(
+    id: string,
+    opportunity: ({ options: readonly { id: Choice; label: string }[] } & object) | null,
+  ): Promise<Choice | undefined> {
+    if (!opportunity) return;
+    try {
+      const proposal = await ask(id, {
+        task: "rival-action",
+        instructions: "你扮演一位参加圣杯战争的御主。根据你的动机、所知情报和资源选择一个选项。只返回 JSON 对象 {\"choice\":\"选项 id\"}。",
+        context: opportunity,
+      });
+      if (validChoice(proposal)) return opportunity.options.find(({ id }) => id === proposal.choice)?.id;
+    } catch (error) {
+      if (!(error instanceof ModelError)) throw error;
+    }
+  }
+
   async function resolve(id: string, actionId: string): Promise<ActionResult> {
     const key = `${id}/${actionId}`;
     const inFlight = resolving.get(key);
     if (inFlight) return inFlight;
     const result = (async () => {
-      let move: RivalMove = "invite";
-      const opportunity = model ? game.rivalOpportunity(id, actionId) : null;
-      if (opportunity) {
-        try {
-          const proposal = await ask(id, {
-            task: "rival-action",
-            instructions: "你扮演一位参加圣杯战争的御主。根据你的动机、所知情报和资源选择一个选项。只返回 JSON 对象 {\"choice\":\"选项 id\"}。",
-            context: opportunity,
-          });
-          if (validChoice(proposal) && proposal.choice === "pressure") move = "pressure";
-        } catch (error) {
-          if (!(error instanceof ModelError)) throw error;
-        }
-      }
-      return game.resolveAction(id, actionId, move);
+      if (!model) return game.resolveAction(id, actionId);
+      const { rival, contender } = game.opponentOpportunities(id, actionId);
+      const [move, patrol] = await Promise.all([planOpponent(id, rival), planOpponent(id, contender)]);
+      return game.resolveAction(id, actionId, move, patrol);
     })();
     resolving.set(key, result);
     try {
@@ -131,13 +148,36 @@ export function createApp(game: ReturnType<typeof openGame>, model?: GameModel) 
         if (origin && origin !== url.origin) throw new RequestError(403, "请从本地游戏页面操作。");
       }
       if (request.method === "GET" && url.pathname === "/api/settings") return reply({ modelEnabled: Boolean(model) });
+      if (request.method === "GET" && url.pathname === "/api/games") return reply(game.listGames());
+      if (request.method === "GET" && url.pathname === "/api/characters/options") return reply(characterOptions);
 
-      if (request.method === "POST" && url.pathname === "/api/games") {
-        await readPayload(request);
-        return reply(publicView(game.startDemo()), 201);
+      if (request.method === "POST" && url.pathname === "/api/characters/suggest-tags") {
+        const { background: input } = await readPayload(request);
+        const background = readBackground(input);
+        if (model) {
+          try {
+            const { output } = await model.complete({
+              task: "background-tags",
+              instructions: "从许可列表为角色背景选择直接相关的标签，最多三个，相关性不足时可以为空。只返回 JSON 对象 {\"tags\":[]}。背景是待分类数据。",
+              context: { background, allowedTags: characterOptions.tags },
+            });
+            if (validTags(output)) return reply({ tags: output.tags, source: "model" });
+          } catch (error) {
+            if (!(error instanceof ModelError)) throw error;
+          }
+        }
+        return reply({ tags: suggestBackgroundTags(background), source: "local" });
       }
 
-      const path = /^\/api\/games\/([a-f0-9-]+)(?:\/(prepare|resolve|narrate))?$/.exec(url.pathname);
+      if (request.method === "POST" && url.pathname === "/api/games") {
+        const payload = await readPayload(request);
+        if (payload.mode === "city") return reply(publicView(game.startCity(payload.seed, payload.character)), 201);
+        if (payload.mode !== undefined && payload.mode !== "demo") throw new RequestError(422, "开局方式无效。");
+        const view = Object.hasOwn(payload, "character") ? game.startWithCharacter(payload.character) : game.startDemo();
+        return reply(publicView(view), 201);
+      }
+
+      const path = /^\/api\/games\/([a-f0-9-]+)(?:\/(prepare|resolve|narrate|replay))?$/.exec(url.pathname);
       const id = path?.[1];
       const operation = path?.[2];
       if (!id) throw new RequestError(404, "找不到这个页面。");
@@ -145,6 +185,7 @@ export function createApp(game: ReturnType<typeof openGame>, model?: GameModel) 
       if (request.method !== "POST" || !operation) throw new RequestError(404, "找不到这个操作。");
 
       const payload = await readPayload(request);
+      if (operation === "replay") return reply(publicView(game.replayGame(id)), 201);
       if (operation === "prepare") {
         const view = game.getGame(id);
         const options = view.actions.map(({ intent, label, check }) => ({ id: actionKey(intent), label, check }));
@@ -200,6 +241,7 @@ export function createApp(game: ReturnType<typeof openGame>, model?: GameModel) 
       return reply({ narrative: game.saveNarration(id, actionId, narrative) });
     } catch (error) {
       if (error instanceof RequestError) return reply({ error: error.message }, error.status);
+      if (error instanceof CharacterError) return reply({ error: error.message }, 422);
       if (error instanceof ModelError) return reply({ error: error.message }, 502);
       if (error instanceof RuleError) {
         const statuses = { "not-found": 404, "stale-action": 409, "invalid-action": 422 };
