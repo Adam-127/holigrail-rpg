@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>圣杯战争 · 文字跑团</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/play.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="title">圣杯战争</span>
+      <button type="button" id="new-game">新开一局</button>
+    </div>
+  </header>
+  <div class="layout">
+    <main>
+      <div class="scene-head">
+        <p id="city" class="place"></p>
+        <h1 id="scene">文字跑团</h1>
+      </div>
+      <div id="chronicle" class="chronicle" role="log" aria-label="跑团记录" tabindex="0"></div>
+      <p id="ending" class="ending" role="status" hidden></p>
+      <section id="preview" class="preview" aria-label="行动预览" hidden>
+        <h2 id="preview-title"></h2>
+        <p id="preview-risk"></p>
+        <p id="preview-check" class="muted"></p>
+        <div class="row">
+          <button class="primary" type="button" id="confirm-action">确认结算</button>
+          <button type="button" id="cancel-action">返回</button>
+        </div>
+      </section>
+      <form id="action-form" class="action-form">
+        <label for="action-text">你打算怎么做？</label>
+        <textarea id="action-text" rows="2" maxlength="900" placeholder="例如：在阅览室查异常的借阅记录。"></textarea>
+        <div class="row">
+          <button class="primary" type="submit" id="send-action">提交行动</button>
+          <span id="model-status" class="muted"></span>
+        </div>
+      </form>
+      <div id="choices" class="choices" aria-label="可选行动"></div>
+      <p id="message" class="message" role="status"></p>
+      <button id="retry-story" type="button" hidden>重试 DM 叙述</button>
+    </main>
+    <aside aria-label="战局记录">
+      <section>
+        <h2>战局</h2>
+        <dl id="state"></dl>
+      </section>
+      <section>
+        <h2>线索</h2>
+        <ul id="clues" class="clues"></ul>
+      </section>
+      <section id="pact" hidden>
+        <h2>盟约</h2>
+        <dl id="pact-info"></dl>
+      </section>
+      <section id="metrics" hidden>
+        <h2>本局记录</h2>
+        <dl id="metrics-info"></dl>
+      </section>
+    </aside>
+  </div>
+</body>
+</html>
