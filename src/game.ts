@@ -1,12 +1,13 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { campaignView } from "./campaign.ts";
 import { confirmCharacter, summon } from "./characters.ts";
 import type { CharacterSummon } from "./characters.ts";
+import { cityOpening } from "./cities.ts";
 import { RuleError, availableActions, contenderCanAct, prepareAction, rivalCanAct, rivalCanFollowUp, settleAction } from "./rules.ts";
 import type { ActionIntent, ActionLog, ActionPreview, CheckProposal, PatrolMove, PlayerIntent, PreparedAction, RivalMove, SceneState } from "./rules.ts";
 import { demo } from "./scenario.ts";
 import type { Actor, CityLocation, Clue, Scenario } from "./scenario.ts";
-import { shanghaiOpening } from "./shanghai.ts";
 
 const schemaVersion = 2;
 
@@ -45,6 +46,7 @@ interface CityRunView {
   current: CityLocation;
   locations: readonly CityLocation[];
   rivals: { name: string; status: string }[];
+  campaign: ReturnType<typeof campaignView>;
 }
 
 export interface GameView {
@@ -111,11 +113,12 @@ function visibleCity(scenario: Scenario, state: SceneState): CityRunView | null 
   if (!current) throw new Error("存档中的城市地点无效。");
   const rivals: CityRunView["rivals"] = [];
   if (state.contact !== "watching") {
-    rivals.push({ name: scenario.rival.name, status: state.contact === "offered" ? "已发出邀约" : "已接触" });
+    const status = state.rivalTruce ? "短暂停战" : state.contact === "offered" ? "已发出邀约" : "已接触";
+    rivals.push({ name: scenario.rival.name, status });
   }
   const patrol = plan.locations.find(({ id }) => id === state.patrolLocationId);
   if (patrol) rivals.push({ name: plan.contender.name, status: `使魔在${patrol.name}巡守` });
-  return { seed: plan.seed, current, locations: plan.locations, rivals };
+  return { seed: plan.seed, current, locations: plan.locations, rivals, campaign: campaignView(scenario, state) };
 }
 
 function publicGame(id: string, save: Save): GameView {
@@ -145,9 +148,10 @@ function publicGame(id: string, save: Save): GameView {
   };
 }
 
-function mayFinishGame(intent: ActionIntent): boolean {
-  return intent.kind === "withdraw" || intent.kind === "keep-pact"
-    || (intent.kind === "negotiate" && intent.offer === "goodwill");
+function mayFinishGame(scenario: Scenario, intent: ActionIntent): boolean {
+  if (intent.kind === "withdraw" || intent.kind === "contest-grail") return true;
+  if (scenario.cityPlan?.finale) return false;
+  return intent.kind === "keep-pact" || (intent.kind === "negotiate" && intent.offer === "goodwill");
 }
 
 export function openGame(
@@ -213,7 +217,7 @@ export function openGame(
       trainedSkills: card.trainedSkills,
     };
     const opening = scenario.cityPlan
-      ? `御主${player.name}与英灵${servant.name}来到河岸。${scenario.opening}`
+      ? `御主${player.name}与英灵${servant.name}来到${scenario.cityPlan.area ?? "河岸"}。${scenario.opening}`
       : `夜色里，御主${player.name}与英灵${servant.name}循着异常的借阅记录来到河畔。另一位御主也在寻找圣杯。`;
     return createSave({ scenario: { ...scenario, player, servant, opening }, character });
   }
@@ -233,8 +237,8 @@ export function openGame(
     startWithCharacter(input: unknown): GameView {
       return createCharacterSave(openingScenario, input);
     },
-    startCity(seed: unknown, character?: unknown): GameView {
-      const scenario = shanghaiOpening(openingScenario, seed);
+    startCity(seed: unknown, character?: unknown, city: unknown = "shanghai"): GameView {
+      const scenario = cityOpening(openingScenario, seed, city);
       return character === undefined ? createSave({ scenario, character: null }) : createCharacterSave(scenario, character);
     },
     getGame(id: string): GameView {
@@ -285,15 +289,17 @@ export function openGame(
     opponentOpportunities(id: string, actionId: string) {
       const save = load(id);
       const pending = save.pending.find((entry) => entry.preview.id === actionId);
-      if (!pending || pending.baseVersion !== save.state.version || mayFinishGame(pending.intent)) {
+      const { scenario } = save.opening;
+      if (!pending || pending.baseVersion !== save.state.version || mayFinishGame(scenario, pending.intent)) {
         return { rival: null, contender: null };
       }
-      const { scenario } = save.opening;
       const turn = save.state.turn + pending.preview.timeCost;
+      const deadline = scenario.cityPlan?.finale?.closesAt;
+      if (deadline !== undefined && turn >= deadline) return { rival: null, contender: null };
       const rival = rivalCanAct(save.state, turn) ? {
         name: scenario.rival.name,
         motive: scenario.rival.motive,
-        known: "你的使魔在河岸发现了另一名御主，你暂时无法确定其意图。",
+        known: `你的使魔在${scenario.cityPlan?.area ?? "河岸"}发现了另一名御主，你暂时无法确定其意图。`,
         resources: "可以派出一只使魔，也可以托人带去便笺。",
         turn,
         options: [

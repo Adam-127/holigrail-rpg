@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { createApp } from "../src/app.ts";
 import { openGame } from "../src/game.ts";
 import type { GameView } from "../src/game.ts";
+import { demo } from "../src/scenario.ts";
+import type { Scenario } from "../src/scenario.ts";
 
 function request(path: string, body?: object) {
   return new Request("http://127.0.0.1:4317" + path, body ? {
@@ -116,4 +118,34 @@ test("不兼容的单份存档不会阻止打开其他存档", async (context) =
     { id: "aa-dd", unavailable: true },
   ]);
   assert.equal((await app(request(`/api/games/${saves[2]?.id}`))).status, 200);
+});
+
+test("旧上海战局可以越过六个时段继续，并按当时的规则重跑", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "holigrail-old-city-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "game.sqlite");
+  const opening: Scenario = {
+    ...demo,
+    cityPlan: {
+      seed: "old-shanghai", startLocationId: "old-bridge",
+      locations: [{ id: "old-bridge", name: "旧檐下" }], routes: [],
+      contender: { id: "contender", name: "旧局对手", trueName: "档内真名", goal: "guard", searchLocationId: "old-bridge" },
+    },
+  };
+  let id: string;
+  {
+    using first = openGame(path, () => 20, opening);
+    ({ id } = first.startDemo());
+    for (let turn = 0; turn < 7; turn += 1) {
+      first.resolveAction(id, first.prepareAction(id, { kind: "wait" }).id);
+    }
+  }
+  using continuation = openGame(path);
+  const result = continuation.resolveAction(id, continuation.prepareAction(id, { kind: "wait" }).id);
+  assert.equal(result.game.turn, 8);
+  assert.equal(result.game.ending, null);
+  assert.equal(result.game.cityRun?.campaign, null);
+  const replay = continuation.replayGame(id);
+  assert.equal(replay.cityRun?.seed, "old-shanghai");
+  assert.equal(replay.cityRun?.campaign, null);
 });

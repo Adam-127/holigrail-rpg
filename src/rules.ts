@@ -1,3 +1,5 @@
+import { campaignView, contestOptions, contestPlan } from "./campaign.ts";
+import type { GrailApproach } from "./campaign.ts";
 import type { Actor, Attribute, InvestigationSource, Scenario } from "./scenario.ts";
 
 export class RuleError extends Error {
@@ -17,6 +19,7 @@ export type PlayerIntent =
   | { kind: "negotiate"; offer: Offer }
   | { kind: "keep-pact" }
   | { kind: "break-pact" }
+  | { kind: "contest-grail"; approach: GrailApproach }
   | { kind: "wait" };
 
 export type RivalMove = "invite" | "pressure";
@@ -48,7 +51,8 @@ export interface CheckResult {
 export interface SceneEvent {
   kind: "clue-discovered" | "clue-missed" | "rival-contacted" | "contact-answered" | "retreated"
     | "pact-agreed" | "pact-kept" | "pact-broken" | "pact-expired" | "offer-refused" | "truce"
-    | "resource-spent" | "waited" | "moved" | "contender-patrol" | "rival-followed-up" | "servant-assisted";
+    | "resource-spent" | "waited" | "moved" | "contender-patrol" | "rival-followed-up" | "servant-assisted"
+    | "grail-emerged" | "grail-claimed" | "grail-shared" | "grail-lost";
   participants: string[];
   turn: number;
   narrative: string;
@@ -68,8 +72,9 @@ export interface SceneState {
   patrolStrength?: number;
   patrolAdvanced?: boolean;
   rivalFollowedUp?: boolean;
+  rivalTruce?: boolean;
   servantAssisted?: boolean;
-  ending: "retreated" | "allied" | "truce" | null;
+  ending: "retreated" | "allied" | "truce" | "claimed" | "defeated" | null;
 }
 
 const offers = {
@@ -83,8 +88,9 @@ export interface Pact {
   participants: string[];
   playerPromise: string;
   rivalPromise: string;
+  sharedGoal?: string;
   deadline: number;
-  status: "active" | "kept" | "broken" | "expired";
+  status: "active" | "kept" | "broken" | "expired" | "goal-abandoned";
 }
 
 export interface ActionPreview {
@@ -121,7 +127,7 @@ interface RuleContext {
 interface SettlementContext extends RuleContext {
   next: SceneState;
   check: CheckResult | null;
-  emit(kind: SceneEvent["kind"], narrative: string, participants?: string[]): void;
+  emit(kind: SceneEvent["kind"], narrative: string, participants?: string[], turn?: number): void;
 }
 
 interface ActionRule<Intent extends ActionIntent> {
@@ -151,6 +157,7 @@ function offerUnavailable({ scenario, state }: RuleContext, offer: Offer): strin
   if (state.contact !== "answered" || state.pact?.status === "active" || state.triedOffers.includes(offer)) {
     return "当前局面无法提出这个条件。";
   }
+  if (state.pact?.status === "kept" && offer !== "goodwill") return "双方已经履行承诺，可以在终局推进共同目标。";
   if (offer === "evidence" && !state.clueIds.includes(scenario.pact.evidenceId)) return "还缺少对方认可的证据。";
   if (state.commandSeals < offers[offer].cost) return "可用令咒不足。";
   return null;
@@ -193,15 +200,20 @@ function parties(scenario: Scenario): string[] {
   return [scenario.player.id, scenario.rival.id];
 }
 
+function sceneArea(scenario: Scenario): string {
+  return scenario.cityPlan?.area ?? "河岸";
+}
+
 function acceptPact({ scenario, next, emit }: SettlementContext, offer: "evidence" | "command-seal") {
   next.pact = {
     participants: parties(scenario),
     playerPromise: scenario.pact.playerPromise,
     rivalPromise: scenario.pact.rivalPromise,
+    ...(scenario.pact.sharedGoal ? { sharedGoal: scenario.pact.sharedGoal } : {}),
     deadline: next.turn + 2,
     status: "active",
   };
-  emit("pact-agreed", `${scenario.rival.name}同意互助。两人在河岸立下约定，各自承担一项承诺。`, parties(scenario));
+  emit("pact-agreed", `${scenario.rival.name}同意互助。两人在${sceneArea(scenario)}立下约定，各自承担一项承诺。`, parties(scenario));
   const { cost } = offers[offer];
   if (cost) {
     next.commandSeals -= cost;
@@ -213,6 +225,28 @@ function updatePact({ scenario, next, state, emit }: SettlementContext, status: 
   if (!state.pact) throw new Error("找不到这项盟约。");
   next.pact = { ...state.pact, status };
   emit(kind, text, parties(scenario));
+}
+
+function pactAbandonment(pact: Pact | null) {
+  if (pact?.status === "active") return { status: "broken", consequence: "背弃尚待兑现的盟约" } as const;
+  if (pact?.status === "kept" && pact.sharedGoal) return { status: "goal-abandoned", consequence: "放弃共同目标" } as const;
+  return null;
+}
+
+function advanceCampaign({ scenario, state, next, emit }: SettlementContext) {
+  const phase = campaignView(scenario, next);
+  if (!phase?.site || phase.phase !== "finale" || next.ending) return;
+  if (state.turn < phase.opensAt) {
+    emit("grail-emerged", `圣杯在${phase.site.name}显现。你可以赶赴阵眼争夺，或带着已知情报撤离。`, undefined, phase.opensAt);
+  }
+  if (next.turn >= phase.closesAt) {
+    next.ending = "defeated";
+    if (next.pact?.status === "active") {
+      next.pact = { ...next.pact, status: "expired" };
+      emit("pact-expired", "争夺结束前双方未能完成约定，盟约失效。", parties(scenario));
+    }
+    emit("grail-lost", "争夺时限已尽，另一方先一步控制了阵眼。你失去了圣杯。");
+  }
 }
 
 const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } = {
@@ -247,7 +281,7 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       next.triedSources = [...state.triedSources, source.id];
       if (check.success) {
         if (!state.clueIds.includes(clue.id)) next.clueIds = [...state.clueIds, clue.id];
-        emit("clue-discovered", clue.detail);
+        emit("clue-discovered", (source.finding ?? "") + clue.detail);
       } else {
         emit("clue-missed", source.missed);
       }
@@ -303,8 +337,13 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       if (!check?.success) {
         emit("offer-refused", `${scenario.rival.name}没有接受这次提议，你还可以改变条件或继续调查。`, parties(scenario));
       } else if (offer === "goodwill") {
-        next.ending = "truce";
-        emit("truce", "你们达成一次短暂停战，各自带着新消息离开河岸。", parties(scenario));
+        if (scenario.cityPlan?.finale) {
+          next.rivalTruce = true;
+          emit("truce", "对手同意短暂停战，并承诺在争夺时减少对你的围堵。", parties(scenario));
+        } else {
+          next.ending = "truce";
+          emit("truce", "你们达成一次短暂停战，各自带着新消息离开河岸。", parties(scenario));
+        }
       } else {
         acceptPact(context, offer);
       }
@@ -312,12 +351,19 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
   },
   "keep-pact": {
     suggestions: ({ state }) => state.pact?.status === "active" ? [{ kind: "keep-pact" }] : [],
-    plan({ state }) {
+    plan({ scenario, state }) {
       if (state.pact?.status !== "active") throw new RuleError("invalid-action", "当前没有需要兑现的盟约。");
-      return step(state.pact.playerPromise, "履约需一个时段，完成后将进入共同结局。");
+      const finale = scenario.cityPlan?.finale;
+      let risk = "履约需一个时段，完成后将进入共同结局。";
+      if (finale) {
+        risk = state.turn + 1 < finale.closesAt
+          ? "履约需一个时段，完成后可在终局与盟友并肩夺杯。"
+          : "履约需一个时段，双方仍会兑现已经作出的承诺。";
+      }
+      return step(state.pact.playerPromise, risk);
     },
     apply(context) {
-      context.next.ending = "allied";
+      if (!context.scenario.cityPlan?.finale) context.next.ending = "allied";
       updatePact(context, "kept", "pact-kept", "双方都兑现了盟约，在争夺上暂时达成共识。");
     },
   },
@@ -331,25 +377,63 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       updatePact(context, "broken", "pact-broken", `你背弃了约定。${context.scenario.rival.name}收回了承诺，重新把你视作对手。`);
     },
   },
+  "contest-grail": {
+    suggestions: ({ scenario, state }) => contestOptions(scenario, state).map((approach) => ({ kind: "contest-grail", approach })),
+    plan({ scenario, state }, { approach }) {
+      const plan = contestPlan(scenario, state, approach);
+      if (!plan) throw new RuleError("invalid-action", "当前局面无法使用这种争夺方式。");
+      const abandonment = approach === "allied" ? null : pactAbandonment(state.pact);
+      const pactRisk = abandonment ? `尝试独占意味着${abandonment.consequence}，会记作背约。` : "";
+      return {
+        label: plan.title, risk: plan.risk + pactRisk, timeCost: 1,
+        check: makeCheck(scenario.player, plan.attribute, plan.skill, plan.difficulty, plan.circumstance),
+      };
+    },
+    apply(context, { approach }) {
+      const { scenario, state, next, check, emit } = context;
+      const site = campaignView(scenario, state)?.site;
+      if (!site || !check) throw new Error("终局争夺缺少地点或检定。");
+      if (approach === "seal") {
+        next.commandSeals -= 1;
+        emit("resource-spent", "你消耗了一道令咒协助争夺。");
+      }
+      const abandonment = approach === "allied" ? null : pactAbandonment(state.pact);
+      if (abandonment) {
+        updatePact(context, abandonment.status, "pact-broken", `你选择独占圣杯，由此${abandonment.consequence}。`);
+      }
+      if (!check.success) {
+        next.ending = "defeated";
+        emit("grail-lost", `你没能在${site.name}完成争夺，另一方取得了圣杯。`);
+      } else if (approach === "allied") {
+        next.ending = "allied";
+        emit("grail-shared", `你与${scenario.rival.name}在${site.name}协力取得圣杯，并依盟约共同封存。`, parties(scenario));
+      } else {
+        next.ending = "claimed";
+        emit("grail-claimed", `你在${site.name}独自夺得圣杯，争夺告一段落。`);
+      }
+    },
+  },
   wait: {
     suggestions: () => [{ kind: "wait" }],
     plan: () => step("等待一个时段", "你会消耗一个时段。对手和盟约期限将随之推进。"),
     apply({ scenario, emit }) {
-      emit("waited", `你和${scenario.servant.name}在河岸静候，时间向前推移。`);
+      emit("waited", `你和${scenario.servant.name}在${sceneArea(scenario)}静候，时间向前推移。`);
     },
   },
   withdraw: {
     suggestions: () => [{ kind: "withdraw" }],
     plan({ state }) {
-      const risk = state.pact?.status === "active" ? "撤离会结束本局，并记作背约。" : "撤离会结束本局。";
+      const abandonment = pactAbandonment(state.pact);
+      const risk = abandonment ? `撤离会结束本局，并记作背约（${abandonment.consequence}）。` : "撤离会结束本局。";
       return step("撤离这场圣杯战争", risk, 0);
     },
     apply(context) {
       const { scenario, state, next, emit } = context;
       next.ending = "retreated";
-      emit("retreated", `你和${scenario.servant.name}离开河岸，将圣杯留给仍在角逐的人。`);
-      if (state.pact?.status === "active") {
-        updatePact(context, "broken", "pact-broken", `你在兑现约定前离开，${scenario.rival.name}终止了盟约。`);
+      emit("retreated", `你和${scenario.servant.name}离开${sceneArea(scenario)}，将圣杯留给仍在角逐的人。`);
+      const abandonment = pactAbandonment(state.pact);
+      if (abandonment) {
+        updatePact(context, abandonment.status, "pact-broken", `你撤出争夺，由此${abandonment.consequence}。`);
       }
     },
   },
@@ -363,7 +447,7 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
     apply({ scenario, next, emit }, { move }) {
       next.contact = "offered";
       const narrative = move === "pressure"
-        ? `一只使魔落在窗边，传来${scenario.rival.name}的话。他认出了你是御主，要求你到河岸当面谈条件。`
+        ? `一只使魔循迹而来，传来${scenario.rival.name}的话。他认出了你是御主，要求你到${sceneArea(scenario)}当面谈条件。`
         : `一张便笺送到你手里。${scenario.rival.name}认出了你是御主，提议见面谈一笔交易。`;
       emit("rival-contacted", narrative, [scenario.rival.id, scenario.player.id]);
     },
@@ -438,11 +522,18 @@ export function prepareAction(
   if (!controller || actorId !== controller.id || state.ending) {
     throw new RuleError("invalid-action", "当前角色无法执行这项行动。");
   }
+  const preview = rule.plan({ scenario, state }, intent);
+  const deadline = scenario.cityPlan?.finale?.closesAt;
+  if (deadline !== undefined && preview.timeCost > 0 && intent.kind !== "contest-grail") {
+    const remaining = deadline - state.turn;
+    if (preview.timeCost > remaining) preview.risk += `只剩 ${remaining} 个时段。你无法在截止前完成这个行动，争夺将以失利结束。`;
+    else if (preview.timeCost === remaining) preview.risk += "这个行动将用尽剩余的争杯时限。";
+  }
   return {
     actorId,
     baseVersion: state.version,
     intent: { ...intent },
-    preview: { id, ...rule.plan({ scenario, state }, intent) },
+    preview: { id, ...preview },
   };
 }
 
@@ -465,21 +556,25 @@ export function settleAction(
     throw new RuleError("stale-action", "局面已变化，请重新准备行动。");
   }
   const { actorId, preview, intent } = prepared;
-  const check = preview.check ? performCheck(preview.check, roll()) : null;
-  const turn = state.turn + preview.timeCost;
+  const plannedTurn = state.turn + preview.timeCost;
+  const turn = Math.min(plannedTurn, scenario.cityPlan?.finale?.closesAt ?? plannedTurn);
+  const canComplete = turn === plannedTurn;
+  const check = canComplete && preview.check ? performCheck(preview.check, roll()) : null;
   const next = { ...state, version: state.version + 1, turn };
   const events: SceneEvent[] = [];
   const context: SettlementContext = {
     scenario, state, next, check,
-    emit(kind, narrative, participants = [actorId]) {
-      events.push({ kind, participants, turn, narrative });
+    emit(kind, narrative, participants = [actorId], eventTurn = turn) {
+      events.push({ kind, participants, turn: eventTurn, narrative });
     },
   };
-  ruleFor(intent).apply(context, intent);
+  if (canComplete) ruleFor(intent).apply(context, intent);
   if (next.pact?.status === "active" && turn >= next.pact.deadline) {
     next.pact = { ...next.pact, status: "expired" };
     context.emit("pact-expired", "交接期限已过，盟约因未能履行而失效。", parties(scenario));
   }
+  advanceCampaign(context);
+  events.sort((first, second) => first.turn - second.turn);
   return {
     state: next,
     log: { actionId: preview.id, actorId, label: preview.label, turn, check, events },

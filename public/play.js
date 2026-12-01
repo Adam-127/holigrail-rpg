@@ -5,15 +5,15 @@ const elements = Object.fromEntries([
   "confirm-action", "cancel-action", "action-form", "action-text", "send-action", "model-status",
   "choices", "message", "retry-story", "state", "clues", "pact", "pact-info", "metrics", "metrics-info",
   "character-sheet", "character-sheet-info",
-  "city-details", "city-places", "city-opponents", "city-dialog", "city-form", "city-seed", "city-reuse-option",
+  "city-details", "city-places", "city-opponents", "city-dialog", "city-form", "city-seed", "city-selection", "city-reuse-option",
   "city-reuse", "city-error", "close-city", "confirm-city",
   "browse-saves", "saves-dialog", "close-saves", "saves-list", "saves-error",
 ].map((id) => [id, document.getElementById(id)]));
 
 const savedGameKey = "holigrail.game";
 const actionStorageKey = (gameId) => `holigrail.confirmed-action.${gameId}`;
-const endings = { allied: "兑现盟约", truce: "短暂停战", retreated: "撤离" };
-const pactStatuses = { active: "待兑现", kept: "已履约", broken: "已背约", expired: "已逾期" };
+const endings = { allied: "兑现盟约", truce: "短暂停战", retreated: "撤离", claimed: "独自夺杯", defeated: "失利" };
+const pactStatuses = { active: "待兑现", kept: "已履约", broken: "已背约", expired: "已逾期", "goal-abandoned": "已履约，放弃共同目标" };
 let view;
 let preview;
 let pending;
@@ -93,9 +93,16 @@ function render() {
   elements.ending.hidden = !view.ending;
   elements.ending.textContent = view.ending ? `本局结束 · ${endings[view.ending] ?? view.ending}` : "";
   story.scrollTop = story.scrollHeight;
+  elements["action-text"].placeholder = view.cityRun
+    ? "例如：我想在这里搜寻另一位御主留下的线索。"
+    : "例如：在阅览室查异常的借阅记录。";
 
+  const campaign = view.cityRun?.campaign;
   fillFacts(elements.state, [
     ["时段", String(view.turn)],
+    ...(campaign && !view.ending ? [["阶段", campaign.phase === "finale"
+      ? `终局 · 时段 ${campaign.closesAt} 截止` : `调查 · 时段 ${campaign.opensAt} 显现`]] : []),
+    ...(campaign?.site ? [["阵眼", campaign.site.name]] : []),
     ["御主", view.player.name],
     ["英灵", `${view.servant.name} · ${view.servant.className}`],
     ["英灵能力", view.servant.ability],
@@ -135,6 +142,7 @@ function render() {
   if (view.pact) fillFacts(elements["pact-info"], [
     ["你的承诺", view.pact.playerPromise],
     ["对方的承诺", view.pact.rivalPromise],
+    ...(view.pact.sharedGoal ? [["共同目标", view.pact.sharedGoal]] : []),
     ["期限", `时段 ${view.pact.deadline} · ${pactStatuses[view.pact.status]}`],
   ]);
   elements.metrics.hidden = !view.ending;
@@ -246,6 +254,7 @@ async function resolveAction(actionId) {
 elements["new-game"].addEventListener("click", () => run(startGame));
 elements["new-city"].addEventListener("click", () => {
   elements["city-error"].hidden = true;
+  elements["city-selection"].value = "random";
   elements["city-seed"].value = "";
   elements["city-reuse-option"].hidden = !view?.character;
   elements["city-reuse"].checked = Boolean(view?.character);
@@ -258,7 +267,7 @@ elements["city-dialog"].addEventListener("cancel", (event) => {
 elements["city-form"].addEventListener("submit", (event) => {
   event.preventDefault();
   run(async () => {
-    const request = { mode: "city", seed: elements["city-seed"].value };
+    const request = { mode: "campaign", city: elements["city-selection"].value, seed: elements["city-seed"].value };
     if (elements["city-reuse"].checked && view?.character) request.character = view.character.card;
     try {
       await startGame(request);
@@ -328,10 +337,15 @@ elements["action-form"].addEventListener("submit", (event) => {
 elements["confirm-action"].addEventListener("click", () => run(() => resolveAction(pending ?? preview.id)));
 elements["cancel-action"].addEventListener("click", () => { preview = undefined; render(); });
 elements["retry-story"].addEventListener("click", () => run(() => narrate(retryStory)));
-bindCharacterBuilder(api, (character) => startGame({ character }), () => modelEnabled);
+bindCharacterBuilder(api, (character, campaign) => startGame(campaign ? { mode: "campaign", character } : { character }), () => modelEnabled);
 
 run(async () => {
-  ({ modelEnabled } = await api("/api/settings"));
+  const settings = await api("/api/settings");
+  modelEnabled = settings.modelEnabled;
+  for (const { id, name } of settings.cities ?? []) {
+    const choice = write(elements["city-selection"], "option", name);
+    choice.value = id;
+  }
   const id = sessionStorage.getItem(savedGameKey) ?? localStorage.getItem(savedGameKey);
   if (!id) return startGame();
   try {

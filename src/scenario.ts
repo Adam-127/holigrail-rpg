@@ -25,6 +25,7 @@ export interface InvestigationSource {
   difficulty: number;
   circumstance: number;
   locationId?: string;
+  finding?: string;
 }
 
 export interface CityLocation {
@@ -34,9 +35,11 @@ export interface CityLocation {
 
 export interface CityPlan {
   seed: string;
+  area?: string;
   startLocationId: string;
   locations: readonly CityLocation[];
   routes: readonly { from: string; to: string; turns: number }[];
+  finale?: { siteId: string; opensAt: number; closesAt: number; evidenceIds: readonly string[] };
   contender: {
     id: string;
     name: string;
@@ -54,7 +57,7 @@ export interface Scenario {
   servant: { name: string; className: string; ability: string; assistSkills?: readonly string[] };
   rival: { id: string; name: string; motive: string; trueName?: string };
   cityPlan?: CityPlan;
-  pact: { evidenceId: string; playerPromise: string; rivalPromise: string };
+  pact: { evidenceId: string; playerPromise: string; rivalPromise: string; sharedGoal?: string };
   sources: InvestigationSource[];
   clues: Clue[];
 }

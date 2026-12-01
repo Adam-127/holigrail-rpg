@@ -124,10 +124,10 @@ test("两个阵营分别向模型提议自己的行动，巡守选择会进入�
   assert(calls.every(({ task }) => task === "rival-action"));
   assert.doesNotMatch(JSON.stringify(calls), /韩信|郦道元|蓝色纸签/);
   assert.equal(game.prepareAction(id, { kind: "investigate", sourceId: "zhapu" }).check?.circumstance, -1);
-  assert.match(game.getGame(id).history[2]?.events[0]?.narrative ?? "", /要求你到河岸/);
+  assert.match(game.getGame(id).history[2]?.events[0]?.narrative ?? "", /要求你到苏州河沿岸/);
 });
 
-test("可直接结束战局的交涉结算不用提前调用模型", async () => {
+test("城市战局的停战减少终局压力，仍会结算其他对手行动", async () => {
   using game = openGame(":memory:", () => 20);
   const calls: ModelRequest[] = [];
   const app = createApp(game, {
@@ -141,6 +141,12 @@ test("可直接结束战局的交涉结算不用提前调用模型", async () =>
   const prepared = game.prepareAction(id, { kind: "negotiate", offer: "goodwill" });
   const response = await app(request(`/api/games/${id}/resolve`, { actionId: prepared.id }));
   assert.equal(response.status, 200);
-  assert.equal((await response.json() as ActionResult).game.ending, "truce");
-  assert.equal(calls.length, 0);
+  const result = await response.json() as ActionResult;
+  assert.equal(result.game.ending, null);
+  assert(result.events.some(({ kind }) => kind === "truce"));
+  assert.equal(calls.length, 1);
+  assert.equal(result.game.history.at(-1)?.actorId, "contender");
+  wait();
+  game.resolveAction(id, game.prepareAction(id, { kind: "move", locationId: "zhapu" }).id);
+  assert.match(game.prepareAction(id, { kind: "contest-grail", approach: "ritual" }).risk, /停战约定/);
 });

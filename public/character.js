@@ -103,7 +103,7 @@ export function bindCharacterBuilder(api, startGame, hasModel) {
       }
       if (trainedSkills.length !== settings.skillCount) throw new Error(`请选择 ${settings.skillCount} 项受训技能。`);
       if (tags.length > settings.tagMax) throw new Error(`背景标签至多 ${settings.tagMax} 个。`);
-      await startGame({ name: data.get("name"), background: data.get("background"), attributes, trainedSkills, tags });
+      await startGame({ name: data.get("name"), background: data.get("background"), attributes, trainedSkills, tags }, data.has("campaign"));
       dialog.close();
     });
   });

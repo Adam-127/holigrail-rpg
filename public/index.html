@@ -14,9 +14,9 @@
       <span class="title">圣杯战争</span>
       <div class="row">
         <button type="button" id="edit-character">创建御主</button>
-        <button type="button" id="new-city">上海战局</button>
+        <button type="button" id="new-city">新开短团</button>
         <button type="button" id="browse-saves">存档</button>
-        <button type="button" id="new-game">新开一局</button>
+        <button type="button" id="new-game">试玩 Demo</button>
       </div>
     </div>
   </header>
@@ -63,7 +63,7 @@
         <ul id="clues" class="clues"></ul>
       </section>
       <section id="city-details" hidden>
-        <h2>沿河地点</h2>
+        <h2>调查地点</h2>
         <ol id="city-places" class="place-list"></ol>
         <dl id="city-opponents"></dl>
       </section>
@@ -109,6 +109,7 @@
         <div id="character-tags" class="character-choices"></div>
       </fieldset>
       <p id="character-error" class="message" role="alert" hidden></p>
+      <label><input name="campaign" type="checkbox" checked>召唤后开启随机城市短团</label>
       <div class="row">
         <button id="summon-character" class="primary" type="submit">确认标签并召唤</button>
       </div>
@@ -117,9 +118,12 @@
   <dialog id="city-dialog" class="character-dialog" aria-labelledby="city-title">
     <form id="city-form" class="character-form">
       <div class="dialog-head">
-        <h2 id="city-title">上海战局</h2>
+        <h2 id="city-title">新开短团</h2>
         <button id="close-city" type="button">返回</button>
       </div>
+      <label class="text-field" for="city-selection">城市
+        <select id="city-selection" name="city"><option value="random">随机抽取</option></select>
+      </label>
       <label class="text-field" for="city-seed">开局种子（可选）
         <input id="city-seed" name="seed" type="text" maxlength="32" placeholder="留空随机生成" autocomplete="off">
       </label>
