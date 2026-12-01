@@ -235,3 +235,70 @@ test("两位 NPC 在续档后各自凭亲历事件作出第二次决定", async 
   assert.match(aftermath, /调查情境修正减 3 点/);
   assert.doesNotMatch(aftermath, /郦道元|青灯刻度/);
 });
+
+test("DM 判定、续档和旧行动叙述共用开局前缀，已公开的关系变化留在请求末尾", async (testContext) => {
+  const directory = mkdtempSync(join(tmpdir(), "holigrail-dm-prompt-"));
+  testContext.after(() => rmSync(directory, { recursive: true, force: true }));
+  const database = join(directory, "game.sqlite");
+  const received: ModelRequest[] = [];
+  const model = {
+    async complete(input: ModelRequest) {
+      received.push(input);
+      if (input.task === "narration") return { output: { tone: "plain", beats: [0] }, tokens: 0 };
+      if (input.task === "rival-action") return { output: { choice: "invite" }, tokens: 0 };
+      return { output: { choice: "wait", check: null }, tokens: 0 };
+    },
+  };
+  let path: string;
+  let firstAction: string;
+  let publicDossier: object;
+  {
+    using game = openGame(database, () => 20);
+    const app = createApp(game, model);
+    const start = await app(request("/api/games", { mode: "campaign", seed: "grail-03", character: {
+      name: "陆行舟", background: "曾在档案馆修补潮汐图。", tags: ["研习典籍"],
+      attributes: { 力量: 0, 敏捷: 1, 体质: 0, 智力: 2, 魅力: 1, 感知: 2, 魔力回路: 1 },
+      trainedSkills: ["观察", "交涉", "地方知识", "历史知识"],
+    } }));
+    assert.equal(start.status, 201);
+    const { id, dossier } = await start.json() as { id: string; dossier: object };
+    publicDossier = dossier;
+    path = `/api/games/${id}`;
+    const prepared = await app(request(path + "/prepare", { text: "沿河等一个时段" }));
+    assert.equal(prepared.status, 200);
+    ({ id: firstAction } = await prepared.json() as { id: string });
+    assert.equal((await app(request(path + "/resolve", { actionId: firstAction }))).status, 200);
+    for (const choice of ["investigate:sichuan", "respond", "negotiate:evidence"]) {
+      const preview = await app(request(path + "/prepare", { choice }));
+      assert.equal(preview.status, 200);
+      const { id: actionId } = await preview.json() as { id: string };
+      assert.equal((await app(request(path + "/resolve", { actionId }))).status, 200);
+    }
+  }
+  using reopened = openGame(database, () => 20);
+  const app = createApp(reopened, model);
+  assert.equal((await app(request(path + "/prepare", { text: "再等一个时段" }))).status, 200);
+  assert.equal((await app(request(path + "/narrate", { actionId: firstAction }))).status, 200);
+
+  const [initial, resumed, historical] = received.filter(({ task }) => task !== "rival-action");
+  assert(initial && resumed && historical);
+  const { dossier } = initial.context as { dossier: { cast: { id: string; background: string | null }[] } };
+  assert.equal(Object.keys(initial.context)[0], "dossier");
+  const fixedInput = JSON.stringify(dossier);
+  assert.deepEqual(JSON.parse(fixedInput), publicDossier);
+  assert.match(fixedInput, /苏州河/);
+  assert.match(fixedInput, /修补潮汐图/);
+  assert.match(dossier.cast.find(({ id }) => id === "rival")?.background ?? "", /修复受潮账册/);
+  assert.match(dossier.cast.find(({ id }) => id === "contender")?.background ?? "", /旧建筑的勘查/);
+  assert.match(fixedInput, /召唤契约/);
+  assert.doesNotMatch(fixedInput, /沈栖迟|顾见川|韩信|郦道元|蓝色纸签|行动约定|再等一个时段|pact-agreed/);
+  for (const call of [initial, resumed, historical]) {
+    assert.equal(call.instructions, initial.instructions);
+    assert(JSON.stringify(call.context).startsWith(`{"dossier":${fixedInput},`));
+  }
+  assert.doesNotMatch(initial.instructions, /修补潮汐图/);
+  assert.equal((resumed.context as { pact?: { status: string } }).pact?.status, "active");
+  assert.match(JSON.stringify(resumed.context), /沈栖迟/);
+  assert.match(JSON.stringify(resumed.context), /pact-agreed/);
+  assert.doesNotMatch(JSON.stringify(historical.context), /pact-agreed|沈栖迟|顾见川|韩信|郦道元/);
+});

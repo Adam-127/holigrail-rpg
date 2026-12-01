@@ -43,6 +43,7 @@ export interface CityPlan {
   contender: {
     id: string;
     name: string;
+    background?: string;
     trueName: string;
     searchLocationId: string;
   } & ({ goal: "guard" } | { goal: "survey"; followLocationId: string });
@@ -52,20 +53,27 @@ export interface Scenario {
   city: string;
   scene: string;
   opening: string;
+  background?: string;
+  playerBackground?: string;
   startingCommandSeals: number;
   player: Actor;
-  servant: { name: string; className: string; ability: string; assistSkills?: readonly string[] };
-  rival: { id: string; name: string; motive: string; trueName?: string };
+  servant: { name: string; className: string; ability: string; background?: string; assistSkills?: readonly string[] };
+  rival: { id: string; name: string; motive: string; background?: string; trueName?: string };
   cityPlan?: CityPlan;
   pact: { evidenceId: string; playerPromise: string; rivalPromise: string; sharedGoal?: string };
   sources: InvestigationSource[];
   clues: Clue[];
 }
 
+export const zhangHengBackground = "受召后仍保有夜间观星的习惯，遇见结界异动会先记下发生的时刻。";
+export const shenQichiBackground = "曾在河边的旧书铺修复受潮账册，习惯把双方的承诺写下来。";
+
 export const demo: Scenario = {
   city: "上海",
   scene: "苏州河畔的旧阅览室",
   opening: "夜色里，御主周槐与术士张衡循着一次异常的借阅记录来到河畔。另一位御主也在寻找圣杯。",
+  background: "苏州河边的旧阅览室近来出现反复改动的借阅记录。河岸结界随之异动，引来寻找圣杯的御主。",
+  playerBackground: "周槐常替民间藏书人整理旧档，习惯把互不相干的记录放到一起比对。",
   startingCommandSeals: 3,
   player: {
     id: "player",
@@ -75,9 +83,13 @@ export const demo: Scenario = {
   },
   servant: {
     name: "张衡", className: "Caster", ability: "以浑天仪观察异常魔力走向",
+    background: zhangHengBackground,
     assistSkills: ["观察", "魔术"],
   },
-  rival: { id: "rival", name: "沈栖迟", motive: "在圣杯显现前寻找可以合作的御主" },
+  rival: {
+    id: "rival", name: "沈栖迟", motive: "在圣杯显现前寻找可以合作的御主",
+    background: shenQichiBackground,
+  },
   pact: {
     evidenceId: "meeting-token",
     playerPromise: "护送传信人安全离开河岸",

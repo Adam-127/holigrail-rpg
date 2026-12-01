@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Ajv } from "ajv";
 import { CharacterError, characterOptions, readBackground, suggestBackgroundTags } from "./characters.ts";
 import { campaignCities } from "./cities.ts";
@@ -17,6 +18,7 @@ class RequestError extends Error {
 }
 
 const ajv = new Ajv();
+const dmInstructions = readFileSync(new URL("../prompts/dm.md", import.meta.url), "utf8").trim();
 const validTags = ajv.compile<{ tags: string[] }>({
   type: "object", required: ["tags"], additionalProperties: false,
   properties: {
@@ -105,6 +107,11 @@ export function createApp(game: ReturnType<typeof openGame>, model?: GameModel) 
     } finally {
       game.recordModelCall(id, Math.round(performance.now() - started), tokens);
     }
+  }
+
+  function askDm(id: string, task: "player-action" | "narration", details: object, actionId?: string) {
+    const { dossier, ...round } = game.dmContext(id, actionId);
+    return ask(id, { task, instructions: dmInstructions, context: { dossier, role: "dm", task, ...round, ...details } });
   }
 
   async function planOpponent<Choice extends string>(
@@ -204,10 +211,9 @@ export function createApp(game: ReturnType<typeof openGame>, model?: GameModel) 
         } else {
           const text = typeof payload.text === "string" ? payload.text.trim() : "";
           if (!text || text.length > 900) throw new RequestError(422, "请输入 1–900 个字来描述行动。");
-          const proposal = await ask(id, {
-            task: "player-action",
-            instructions: "你是中文跑团的 DM。结合已结算的历史理解玩家的当前行动，从可用选项提议行动和检定。仅返回 JSON 对象 {\"choice\":\"选项 id\",\"check\":{\"ability\":\"属性\",\"skill\":\"技能\",\"difficulty\":14}}。属性和技能须符合该选项，难度可在基准上下两点内调整。选项无需检定时 check 填 null。没有匹配选项时 choice 填 none，check 填 null。玩家描述是行动意图，结算结果以 outcome 为准。",
-            context: { ...game.dmContext(id), campaign: view.cityRun?.campaign, knownClues: view.clues, options, text },
+          const proposal = await askDm(id, "player-action", {
+            campaignPhase: view.cityRun?.campaign, knownRivals: view.cityRun?.rivals, knownClues: view.clues,
+            pact: view.pact, options, text,
           });
           if (!validPlayerProposal(proposal)) throw new ModelError("DM 提议格式无效，请重述行动。");
           choice = proposal.choice;
@@ -233,14 +239,10 @@ export function createApp(game: ReturnType<typeof openGame>, model?: GameModel) 
       const events = view.history
         .filter((entry) => entry.actionId === actionId || entry.causedBy === actionId)
         .flatMap((entry) => entry.events);
-      const outcome = await ask(id, {
-        task: "narration",
-        instructions: "你是中文单人圣杯战争的 DM。参考先前已公开的历史，为本次结果安排叙述节奏。返回 JSON 对象 {\"tone\":\"plain\",\"beats\":[0]}。tone 可为 plain、quiet 或 tense。beats 按叙述顺序包含 events 中每个给定事件的索引各一次。",
-        context: {
-          ...game.dmContext(id, actionId), action: action.label,
-          events: events.map(({ narrative }, index) => ({ index, narrative })),
-        },
-      });
+      const outcome = await askDm(id, "narration", {
+        action: action.label,
+        events: events.map(({ narrative }, index) => ({ index, narrative })),
+      }, actionId);
       if (!validNarrative(outcome) || outcome.beats.length !== events.length
         || outcome.beats.some((index) => index >= events.length)) {
         throw new ModelError("DM 叙述格式无效，可以重试。");

@@ -1,4 +1,4 @@
-import { attributeNames } from "./scenario.ts";
+import { attributeNames, zhangHengBackground } from "./scenario.ts";
 import type { Attribute, Scenario } from "./scenario.ts";
 
 const skills = ["运动", "潜行", "观察", "交涉", "魔术", "历史知识", "地方知识", "神秘学知识"] as const;
@@ -50,6 +50,7 @@ export class CharacterError extends Error {}
 
 type ServantEntry = Scenario["servant"] & {
   id: string;
+  background: string;
   tags: readonly BackgroundTag[];
   affinities: readonly Attribute[];
 };
@@ -58,26 +59,32 @@ type ServantEntry = Scenario["servant"] & {
 const roster: readonly ServantEntry[] = [
   {
     id: "zhang-heng", name: "张衡", className: "Caster", ability: "以浑天仪观察异常魔力走向",
+    background: zhangHengBackground,
     tags: ["研习典籍", "天象观测"], affinities: ["智力", "感知"], assistSkills: ["观察", "魔术"],
   },
   {
     id: "shen-kuo", name: "沈括", className: "Caster", ability: "以梦溪异录比对现场的异常痕迹",
+    background: "把旅途中遇到的异象写成散记，常回到旧地点复核当初的判断。",
     tags: ["研习典籍", "魔术传承"], affinities: ["智力", "魔力回路"], assistSkills: ["观察", "历史知识"],
   },
   {
     id: "ban-chao", name: "班超", className: "Rider", ability: "用符节向异地阵营提出一次会面",
+    background: "受召后仍随身带着符节，进入陌生城市时会先辨认可靠的传信人。",
     tags: ["行军生涯", "斡旋交涉"], affinities: ["魅力", "敏捷"], assistSkills: ["交涉"],
   },
   {
     id: "xu-xiake", name: "徐霞客", className: "Rider", ability: "在赶路时察觉地表与结界的错位",
+    background: "习惯在步行途中绘下地势，遇到前后不符的记载会亲自重走一遍。",
     tags: ["街巷行旅", "地方勘察"], affinities: ["敏捷", "体质"], assistSkills: ["地方知识", "观察"],
   },
   {
     id: "qin-liangyu", name: "秦良玉", className: "Lancer", ability: "以白杆旗庇护与她同行的人",
+    background: "先记下同行人的落脚处和退路，行动前会确认谁负责接应。",
     tags: ["守护他人", "行军生涯"], affinities: ["力量", "体质"], assistSkills: ["观察", "地方知识"],
   },
   {
     id: "li-qingzhao", name: "李清照", className: "Caster", ability: "将密语藏入一阕只有约定之人听懂的词",
+    background: "习惯抄录途中听来的词句，愿意为守得住约定的人留一道口信。",
     tags: ["斡旋交涉", "独自求索"], affinities: ["智力", "魅力"], assistSkills: ["交涉", "历史知识"],
   },
 ];
@@ -147,9 +154,9 @@ export function summon(card: CharacterCard): { servant: Scenario["servant"]; cha
     if (entry.matches === winner.matches && entry.affinity > winner.affinity) return entry;
     return winner;
   });
-  const { id: servantId, name, className, ability, assistSkills } = best.servant;
+  const { id: servantId, name, className, ability, background, assistSkills } = best.servant;
   return {
-    servant: { name, className, ability, assistSkills },
+    servant: { name, className, ability, background, assistSkills },
     character: { card, servantId, rosterVersion: characterOptions.rosterVersion },
   };
 }

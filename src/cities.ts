@@ -9,13 +9,14 @@ export interface CityDefinition {
   id: string;
   name: string;
   area: string;
+  background: string;
   locations: readonly (CityLocation & { ability: Attribute; skill: string; lead?: string; finding?: string })[];
   routes: CityPlan["routes"];
   openings: readonly {
     start: string;
     finale: string;
-    rival: Scenario["rival"] & { trueName: string };
-    contender: CityPlan["contender"];
+    rival: Scenario["rival"] & { trueName: string; background: string };
+    contender: CityPlan["contender"] & { background: string };
     rivalEvidence: readonly string[];
     contenderEvidence: readonly string[];
     token: string;
@@ -76,6 +77,7 @@ export function cityOpening(base: Scenario, seedInput: unknown, selection: unkno
     ...base,
     city: city.name,
     scene: startName,
+    background: city.background,
     opening: `${city.area}的一阵魔力回响将你引到${startName}。另外两位御主也在附近寻找圣杯。你可以就地查访，或换一个地点打听消息。`,
     rival,
     cityPlan: {

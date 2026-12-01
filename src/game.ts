@@ -4,7 +4,7 @@ import { campaignView } from "./campaign.ts";
 import { confirmCharacter, summon } from "./characters.ts";
 import type { CharacterSummon } from "./characters.ts";
 import { cityOpening } from "./cities.ts";
-import { dmHistory, npcContext } from "./model-context.ts";
+import { dmHistory, dmRelationshipHistory, npcContext, openingDossier } from "./model-context.ts";
 import type { SavedAction } from "./model-context.ts";
 import { RuleError, availableActions, contenderCanAct, prepareAction, rivalCanAct, rivalCanFollowUp, settleAction } from "./rules.ts";
 import type { ActionIntent, ActionLog, ActionPreview, CheckProposal, PatrolMove, PlayerIntent, PreparedAction, RivalMove, SceneState } from "./rules.ts";
@@ -47,7 +47,7 @@ interface CityRunView {
   seed: string;
   current: CityLocation;
   locations: readonly CityLocation[];
-  rivals: { name: string; status: string }[];
+  rivals: { id: string; name: string; status: string }[];
   campaign: ReturnType<typeof campaignView>;
 }
 
@@ -59,6 +59,7 @@ export interface GameView {
   city: string;
   scene: string;
   opening: string;
+  dossier: ReturnType<typeof openingDossier>;
   player: Actor;
   servant: Scenario["servant"];
   servantAssistAvailable: boolean;
@@ -116,10 +117,10 @@ function visibleCity(scenario: Scenario, state: SceneState): CityRunView | null 
   const rivals: CityRunView["rivals"] = [];
   if (state.contact !== "watching") {
     const status = state.rivalTruce ? "短暂停战" : state.contact === "offered" ? "已发出邀约" : "已接触";
-    rivals.push({ name: scenario.rival.name, status });
+    rivals.push({ id: scenario.rival.id, name: scenario.rival.name, status });
   }
   const patrol = plan.locations.find(({ id }) => id === state.patrolLocationId);
-  if (patrol) rivals.push({ name: plan.contender.name, status: `使魔在${patrol.name}巡守` });
+  if (patrol) rivals.push({ id: plan.contender.id, name: plan.contender.name, status: `使魔在${patrol.name}巡守` });
   return { seed: plan.seed, current, locations: plan.locations, rivals, campaign: campaignView(scenario, state) };
 }
 
@@ -143,6 +144,7 @@ function publicGame(id: string, save: Save): GameView {
     city: scenario.city,
     scene: cityRun?.current.name ?? scenario.scene,
     opening: scenario.opening,
+    dossier: openingDossier(scenario, character?.card.background),
     player: structuredClone(scenario.player),
     servant: { ...scenario.servant },
     servantAssistAvailable: Boolean(scenario.servant.assistSkills?.length) && !state.servantAssisted,
@@ -256,20 +258,19 @@ export function openGame(
     },
     dmContext(id: string, actionId?: string) {
       const save = load(id);
-      const { scenario } = save.opening;
+      const { scenario, character } = save.opening;
       const before = actionId === undefined ? save.history.length : save.history.findIndex((entry) => entry.actionId === actionId);
       if (before < 0) throw new RuleError("not-found", "找不到这项已结算的行动。");
       const action = save.history[before];
       const turn = action?.turn ?? save.state.turn;
       const currentScene = turn === save.state.turn ? visibleCity(scenario, save.state)?.current.name : undefined;
       return {
-        role: "dm",
-        city: scenario.city,
+        dossier: openingDossier(scenario, character?.card.background),
         scene: action?.scene ?? currentScene ?? (scenario.cityPlan ? undefined : scenario.scene),
-        opening: scenario.opening,
         turn,
         playerInput: action?.playerInput,
         history: dmHistory(save.history, before),
+        relationshipEvents: dmRelationshipHistory(save.history, before),
       };
     },
     listGames() {
