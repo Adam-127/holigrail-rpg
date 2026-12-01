@@ -24,7 +24,7 @@ export type PlayerIntent =
 
 export type RivalMove = "invite" | "pressure";
 export type PatrolMove = "secure" | "observe";
-export type ActionIntent = PlayerIntent | { kind: "rival-contact"; move: RivalMove } | { kind: "rival-follow-up" }
+export type ActionIntent = PlayerIntent | { kind: "rival-contact"; move: RivalMove } | { kind: "rival-follow-up"; move?: RivalMove }
   | { kind: "contender-patrol"; move: PatrolMove };
 
 export interface Check {
@@ -309,7 +309,7 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
     suggestions: ({ state }) => state.contact === "offered" ? [{ kind: "respond" }] : [],
     plan({ scenario, state }) {
       if (state.contact !== "offered") throw new RuleError("invalid-action", "当前没有可以回应的邀约。");
-      if (state.rivalFollowedUp) return step(`赴${scenario.rival.name}的约`, "对方派来的使魔已到场，可以就地接触。", 0);
+      if (state.rivalFollowedUp) return step(`赴${scenario.rival.name}的约`, "对方已把邀约带到现场，可以就地回应。", 0);
       return step(`赴${scenario.rival.name}的约`, "赴约需一个时段，你将与另一位御主正面接触。");
     },
     apply({ scenario, next, emit }) {
@@ -458,11 +458,12 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       if (!rivalCanFollowUp(scenario, state)) throw new RuleError("invalid-action", "此时对手没有新的接触条件。");
       return step(`${scenario.rival.name}提出新的接触条件`, "", 0);
     },
-    apply({ scenario, state, next, emit }) {
+    apply({ scenario, state, next, emit }, { move }) {
       next.rivalFollowedUp = true;
-      const action = state.contact === "offered"
-        ? "派使魔亲自前来。现在可以就地回应邀约，省去赴约的时段。"
-        : "愿意放宽短暂停战的条件，交涉难度降低 2 点。";
+      const courier = move === "invite" ? "托传信人送来便笺" : "派使魔亲自前来";
+      const introduction = move === "pressure" ? "让使魔转达，他" : move === "invite" ? "托传信人转告，他" : "";
+      const action = state.contact === "offered" ? `${courier}。现在可以就地回应邀约，省去赴约的时段。`
+        : `${introduction}愿意放宽短暂停战的条件，交涉难度降低 2 点。`;
       emit("rival-followed-up", `${scenario.rival.name}${action}`, [scenario.rival.id, scenario.player.id]);
     },
   },

@@ -4,6 +4,8 @@ import { campaignView } from "./campaign.ts";
 import { confirmCharacter, summon } from "./characters.ts";
 import type { CharacterSummon } from "./characters.ts";
 import { cityOpening } from "./cities.ts";
+import { dmHistory, npcContext } from "./model-context.ts";
+import type { SavedAction } from "./model-context.ts";
 import { RuleError, availableActions, contenderCanAct, prepareAction, rivalCanAct, rivalCanFollowUp, settleAction } from "./rules.ts";
 import type { ActionIntent, ActionLog, ActionPreview, CheckProposal, PatrolMove, PlayerIntent, PreparedAction, RivalMove, SceneState } from "./rules.ts";
 import { demo } from "./scenario.ts";
@@ -20,8 +22,8 @@ interface Save {
   schemaVersion: typeof schemaVersion;
   opening: Opening;
   state: SceneState;
-  pending: PreparedAction[];
-  history: ActionLog[];
+  pending: (PreparedAction & { playerInput?: string })[];
+  history: SavedAction[];
   metrics: GameMetrics;
 }
 
@@ -121,6 +123,14 @@ function visibleCity(scenario: Scenario, state: SceneState): CityRunView | null 
   return { seed: plan.seed, current, locations: plan.locations, rivals, campaign: campaignView(scenario, state) };
 }
 
+function publicAction({ actionId, actorId, label, turn, check, events, narration, causedBy }: SavedAction): ActionLog {
+  return {
+    actionId, actorId, label, turn, check, events,
+    ...(narration === undefined ? {} : { narration }),
+    ...(causedBy === undefined ? {} : { causedBy }),
+  };
+}
+
 function publicGame(id: string, save: Save): GameView {
   const { scenario, character } = save.opening;
   const { state } = save;
@@ -140,18 +150,12 @@ function publicGame(id: string, save: Save): GameView {
     cityRun,
     actions: availableActions(scenario, state),
     clues: scenario.clues.filter((clue) => state.clueIds.includes(clue.id)).map((clue) => ({ ...clue })),
-    history: save.history,
+    history: save.history.map(publicAction),
     ending: save.state.ending,
     commandSeals: save.state.commandSeals,
     pact: save.state.pact,
     metrics: save.metrics,
   };
-}
-
-function mayFinishGame(scenario: Scenario, intent: ActionIntent): boolean {
-  if (intent.kind === "withdraw" || intent.kind === "contest-grail") return true;
-  if (scenario.cityPlan?.finale) return false;
-  return intent.kind === "keep-pact" || (intent.kind === "negotiate" && intent.offer === "goodwill");
 }
 
 export function openGame(
@@ -222,12 +226,18 @@ export function openGame(
     return createSave({ scenario: { ...scenario, player, servant, opening }, character });
   }
 
+  function recordAction(save: Save, log: ActionLog, playerInput?: string) {
+    const { scenario } = save.opening;
+    const scene = visibleCity(scenario, save.state)?.current.name ?? scenario.scene;
+    save.history.push({ ...log, scene, playerInput });
+  }
+
   function resolveOpponent(save: Save, actorId: string, intent: ActionIntent, causedBy: string) {
     const { scenario } = save.opening;
     const prepared = prepareAction(scenario, save.state, actorId, intent, randomUUID());
     const response = settleAction(scenario, save.state, prepared, roll);
     save.state = response.state;
-    save.history.push({ ...response.log, causedBy });
+    recordAction(save, { ...response.log, causedBy });
   }
 
   return {
@@ -243,6 +253,24 @@ export function openGame(
     },
     getGame(id: string): GameView {
       return publicGame(id, load(id));
+    },
+    dmContext(id: string, actionId?: string) {
+      const save = load(id);
+      const { scenario } = save.opening;
+      const before = actionId === undefined ? save.history.length : save.history.findIndex((entry) => entry.actionId === actionId);
+      if (before < 0) throw new RuleError("not-found", "找不到这项已结算的行动。");
+      const action = save.history[before];
+      const turn = action?.turn ?? save.state.turn;
+      const currentScene = turn === save.state.turn ? visibleCity(scenario, save.state)?.current.name : undefined;
+      return {
+        role: "dm",
+        city: scenario.city,
+        scene: action?.scene ?? currentScene ?? (scenario.cityPlan ? undefined : scenario.scene),
+        opening: scenario.opening,
+        turn,
+        playerInput: action?.playerInput,
+        history: dmHistory(save.history, before),
+      };
     },
     listGames() {
       return readAll.all().map((row) => {
@@ -265,7 +293,7 @@ export function openGame(
     replayGame(id: string): GameView {
       return createSave(load(id).opening);
     },
-    prepareAction(id: string, intent: PlayerIntent, expectedVersion?: number, proposal?: CheckProposal | null): ActionPreview {
+    prepareAction(id: string, intent: PlayerIntent, expectedVersion?: number, proposal?: CheckProposal | null, playerInput?: string): ActionPreview {
       return transact(id, (save) => {
         if (expectedVersion !== undefined && save.state.version !== expectedVersion) {
           throw new RuleError("stale-action", "局面已变化，请重新准备行动。");
@@ -282,7 +310,7 @@ export function openGame(
           }
           if (check && proposal) check.difficulty = proposal.difficulty;
         }
-        save.pending = [...save.pending.slice(-15), prepared];
+        save.pending = [...save.pending.slice(-15), { ...prepared, playerInput }];
         return prepared.preview;
       });
     },
@@ -290,28 +318,32 @@ export function openGame(
       const save = load(id);
       const pending = save.pending.find((entry) => entry.preview.id === actionId);
       const { scenario } = save.opening;
-      if (!pending || pending.baseVersion !== save.state.version || mayFinishGame(scenario, pending.intent)) {
+      if (!pending || pending.baseVersion !== save.state.version) {
         return { rival: null, contender: null };
       }
-      const turn = save.state.turn + pending.preview.timeCost;
-      const deadline = scenario.cityPlan?.finale?.closesAt;
-      if (deadline !== undefined && turn >= deadline) return { rival: null, contender: null };
-      const rival = rivalCanAct(save.state, turn) ? {
-        name: scenario.rival.name,
+      // 预判是否有出手机会。发给模型的情报仍取自已结算的存档。
+      const lowRoll = settleAction(scenario, save.state, pending, () => 1).state;
+      const possible = [lowRoll];
+      if (pending.preview.check) possible.push(settleAction(scenario, save.state, pending, () => 20).state);
+      const turn = lowRoll.turn;
+      const followUp = possible.some((state) => rivalCanFollowUp(scenario, state));
+      const rival = possible.some((state) => rivalCanAct(state)) || followUp ? {
+        ...npcContext(save.history, scenario.rival),
         motive: scenario.rival.motive,
-        known: `你的使魔在${scenario.cityPlan?.area ?? "河岸"}发现了另一名御主，你暂时无法确定其意图。`,
+        known: followUp ? "你先前提出过会面，可以传达新的接触条件。"
+          : `你的使魔在${scenario.cityPlan?.area ?? "河岸"}发现了另一名御主，你暂时无法确定其意图。`,
         resources: "可以派出一只使魔，也可以托人带去便笺。",
         turn,
         options: [
-          { id: "invite", label: "递便笺，请对方会面" },
-          { id: "pressure", label: "让使魔要求对方现身谈条件" },
+          { id: "invite", label: followUp ? "托传信人送来新的条件" : "递便笺，请对方会面" },
+          { id: "pressure", label: followUp ? "派使魔亲自传达新的条件" : "让使魔要求对方现身谈条件" },
         ] as const,
       } : null;
       const other = scenario.cityPlan?.contender;
       const moving = save.state.patrolLocationId && other?.goal === "survey";
       const target = scenario.cityPlan?.locations.find(({ id: siteId }) => siteId === (moving ? other.followLocationId : other?.searchLocationId));
-      const contender = other && target && contenderCanAct(scenario, save.state, turn) ? {
-        name: other.name,
+      const contender = other && target && possible.some((state) => contenderCanAct(scenario, state)) ? {
+        ...npcContext(save.history, other),
         motive: other.goal === "guard" ? "守住已发现的结界节点" : "沿着自己发现的魔力回响追查下一个节点",
         known: `当前可在${target.name}部署使魔，其他阵营的调查进展未知。`,
         resources: "可以集中使魔强化巡守，也可以保持低强度观察。",
@@ -323,10 +355,10 @@ export function openGame(
       } : null;
       return { rival, contender };
     },
-    resolveAction(id: string, actionId: string, rivalMove: RivalMove = "invite", patrolMove?: PatrolMove): ActionResult {
+    resolveAction(id: string, actionId: string, rivalMove?: RivalMove, patrolMove?: PatrolMove): ActionResult {
       return transact(id, (save) => {
         const previous = save.history.find((entry) => entry.actionId === actionId);
-        if (previous) return { ...previous, game: publicGame(id, save) };
+        if (previous) return { ...publicAction(previous), game: publicGame(id, save) };
 
         const prepared = save.pending.find((entry) => entry.preview.id === actionId);
         if (!prepared) {
@@ -339,12 +371,12 @@ export function openGame(
         const { scenario } = save.opening;
         const result = settleAction(scenario, save.state, prepared, roll);
         save.state = result.state;
-        save.history.push(result.log);
+        recordAction(save, result.log, prepared.playerInput);
         save.pending = [];
         if (rivalCanAct(save.state)) {
-          resolveOpponent(save, scenario.rival.id, { kind: "rival-contact", move: rivalMove }, actionId);
+          resolveOpponent(save, scenario.rival.id, { kind: "rival-contact", move: rivalMove ?? "invite" }, actionId);
         } else if (rivalCanFollowUp(scenario, save.state)) {
-          resolveOpponent(save, scenario.rival.id, { kind: "rival-follow-up" }, actionId);
+          resolveOpponent(save, scenario.rival.id, { kind: "rival-follow-up", move: rivalMove }, actionId);
         }
         const contender = scenario.cityPlan?.contender;
         if (contender && contenderCanAct(scenario, save.state)) {

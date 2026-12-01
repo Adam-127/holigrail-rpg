@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { createApp } from "../src/app.ts";
 import { openGame } from "../src/game.ts";
@@ -119,4 +122,116 @@ test("模型无法擅改检定难度或用叙述声称未公开的调查结果",
   assert.equal((await app(request(path + "/narrate", { actionId: prepared.id }))).status, 502);
   assert.equal(game.getGame(id).history[0]?.narration, undefined);
   assert.deepEqual(game.getGame(id).clues, []);
+});
+
+test("DM 续档时带上已结算的玩家描述，补叙旧行动时读取当时已知的内容", async (testContext) => {
+  const directory = mkdtempSync(join(tmpdir(), "holigrail-dm-"));
+  testContext.after(() => rmSync(directory, { recursive: true, force: true }));
+  const database = join(directory, "game.sqlite");
+  const received: ModelRequest[] = [];
+  const model = {
+    async complete(input: ModelRequest) {
+      received.push(input);
+      if (input.task === "rival-action") return { output: { choice: "invite" }, tokens: 0 };
+      if (input.task === "narration") {
+        const { events } = input.context as { events: { index: number }[] };
+        return { output: { tone: "plain", beats: events.map(({ index }) => index) }, tokens: 0 };
+      }
+      const { text } = input.context as { text: string };
+      const output = text.includes("未确认的白纸") ? { choice: "wait", check: null }
+        : text.includes("阅览室") ? { choice: "investigate:library-register", check: { ability: "感知", skill: "观察", difficulty: 14 } }
+        : { choice: "investigate:dockkeeper", check: { ability: "魅力", skill: "交涉", difficulty: 14 } };
+      return { output, tokens: 0 };
+    },
+  };
+  let path: string;
+  let firstAction: string;
+  {
+    using game = openGame(database, () => 5);
+    const app = createApp(game, model);
+    path = `/api/games/${game.startDemo().id}`;
+    assert.equal((await app(request(path + "/prepare", { text: "等等，未确认的白纸" }))).status, 200);
+    const first = await app(request(path + "/prepare", { text: "在阅览室查看借阅簿，记号叫折月" }));
+    assert.equal(first.status, 200);
+    ({ id: firstAction } = await first.json() as { id: string });
+    assert.equal((await app(request(path + "/resolve", { actionId: firstAction }))).status, 200);
+  }
+  using reopened = openGame(database, () => 20);
+  const app = createApp(reopened, model);
+  const second = await app(request(path + "/prepare", { text: "去河边问值守人，记号叫夜潮" }));
+  assert.equal(second.status, 200);
+  const continued = JSON.stringify(received.at(-1)?.context);
+  assert.match(continued, /折月/);
+  assert.match(continued, /没能确认有用的情报/);
+  assert.doesNotMatch(continued, /未确认的白纸|横纹/);
+  const { id: secondAction } = await second.json() as { id: string };
+  const result = await app(request(path + "/resolve", { actionId: secondAction }));
+  assert.equal(result.status, 200);
+  const returned = await result.text();
+  assert.match(returned, /横纹/);
+  assert.doesNotMatch(returned, /折月|夜潮/);
+
+  assert.equal((await app(request(path + "/narrate", { actionId: firstAction }))).status, 200);
+  const delayed = received.at(-1)?.context;
+  assert.equal((delayed as { turn: number }).turn, 1);
+  assert.match(JSON.stringify(delayed), /折月/);
+  assert.doesNotMatch(JSON.stringify(delayed), /夜潮|横纹|铜扣/);
+
+  const replay = await app(request(path + "/replay", {}));
+  const { id } = await replay.json() as { id: string };
+  assert.equal((await app(request(`/api/games/${id}/prepare`, { text: "再去阅览室" }))).status, 200);
+  assert.doesNotMatch(JSON.stringify(received.at(-1)?.context), /折月|夜潮|横纹/);
+});
+
+test("两位 NPC 在续档后各自凭亲历事件作出第二次决定", async (testContext) => {
+  const directory = mkdtempSync(join(tmpdir(), "holigrail-npc-"));
+  testContext.after(() => rmSync(directory, { recursive: true, force: true }));
+  const database = join(directory, "game.sqlite");
+  const received: ModelRequest[] = [];
+  const model = {
+    async complete(input: ModelRequest) {
+      received.push(input);
+      if (input.task === "player-action") {
+        return { output: { choice: "investigate:sichuan", check: { ability: "智力", skill: "地方知识", difficulty: 14 } }, tokens: 0 };
+      }
+      const { name, history } = input.context as { name: string; history?: unknown[] };
+      const memory = JSON.stringify(history ?? []);
+      const choice = name === "沈栖迟" ? (/准时赴约/.test(memory) ? "pressure" : "invite")
+        : (/contender-patrol/.test(memory) ? "secure" : "observe");
+      return { output: { choice }, tokens: 0 };
+    },
+  };
+  let path: string;
+  async function act(app: ReturnType<typeof createApp>, intent: object) {
+    const prepared = await app(request(path + "/prepare", intent));
+    assert.equal(prepared.status, 200);
+    const { id: actionId } = await prepared.json() as { id: string };
+    const settled = await app(request(path + "/resolve", { actionId }));
+    assert.equal(settled.status, 200);
+    return await settled.text();
+  }
+  {
+    using game = openGame(database, () => 20);
+    path = `/api/games/${game.startCity("suhe-east").id}`;
+    const app = createApp(game, model);
+    assert.match(await act(app, { text: "在四川路桥查访，把这一站叫青灯刻度" }), /韩信/);
+    await act(app, { choice: "wait" });
+    await act(app, { choice: "respond" });
+  }
+  using reopened = openGame(database, () => 1);
+  const aftermath = await act(createApp(reopened, model), { choice: "negotiate:command-seal" });
+  const npcCalls = received.filter(({ task }) => task === "rival-action");
+  assert.equal(npcCalls.length, 4);
+  const [rival, contender] = npcCalls.slice(2).map(({ context }) => JSON.stringify(context));
+  assert(rival && contender);
+  assert.match(rival, /韩信/);
+  assert.match(rival, /准时赴约/);
+  assert.doesNotMatch(rival, /郦道元|顾见川|蓝色纸签|青灯刻度/);
+  assert.match(contender, /郦道元/);
+  assert.match(contender, /调查情境修正减 1 点/);
+  assert.doesNotMatch(contender, /韩信|沈栖迟|准时赴约|蓝色纸签|青灯刻度/);
+  assert.match(aftermath, /offer-refused/);
+  assert.match(aftermath, /让使魔转达/);
+  assert.match(aftermath, /调查情境修正减 3 点/);
+  assert.doesNotMatch(aftermath, /郦道元|青灯刻度/);
 });

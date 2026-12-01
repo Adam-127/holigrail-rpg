@@ -122,7 +122,10 @@ test("两个阵营分别向模型提议自己的行动，巡守选择会进入�
   assert.equal(response.status, 200);
   assert.equal(calls.length, 2);
   assert(calls.every(({ task }) => task === "rival-action"));
-  assert.doesNotMatch(JSON.stringify(calls), /韩信|郦道元|蓝色纸签/);
+  assert.match(JSON.stringify(calls[0]), /韩信/);
+  assert.doesNotMatch(JSON.stringify(calls[0]), /郦道元|蓝色纸签/);
+  assert.match(JSON.stringify(calls[1]), /郦道元/);
+  assert.doesNotMatch(JSON.stringify(calls[1]), /韩信|蓝色纸签/);
   assert.equal(game.prepareAction(id, { kind: "investigate", sourceId: "zhapu" }).check?.circumstance, -1);
   assert.match(game.getGame(id).history[2]?.events[0]?.narrative ?? "", /要求你到苏州河沿岸/);
 });
