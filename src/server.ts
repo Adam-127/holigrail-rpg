@@ -19,6 +19,12 @@ const publicFiles: [string, string, string][] = [
   ["/style.css", "style.css", "text/css; charset=utf-8"],
   ["/play.js", "play.js", "text/javascript; charset=utf-8"],
   ["/character.js", "character.js", "text/javascript; charset=utf-8"],
+  ...[
+    "shanghai-night", "shanghai-night-mobile",
+    "nanjing-night", "nanjing-night-mobile",
+    "hangzhou-night", "hangzhou-night-mobile",
+    "summoning-desk", "shanghai-cast",
+  ].map((name): [string, string, string] => [`/art/${name}.webp`, `art/${name}.webp`, "image/webp"]),
 ];
 const files = new Map(publicFiles.map(([route, name, contentType]) => [
   route,
@@ -51,7 +57,8 @@ const server = createServer(async (incoming, outgoing) => {
     const url = new URL(path, `http://${host}`);
     const asset = files.get(url.pathname);
     if (asset && incoming.method === "GET") {
-      outgoing.writeHead(200, { "content-type": asset.contentType, "cache-control": "no-cache" }).end(asset.body);
+      const cacheControl = asset.contentType === "image/webp" ? "public, max-age=86400" : "no-cache";
+      outgoing.writeHead(200, { "content-type": asset.contentType, "cache-control": cacheControl }).end(asset.body);
       return;
     }
     if (url.pathname === "/favicon.ico") {

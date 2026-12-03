@@ -1,3 +1,5 @@
+import type { NpcAgenda } from "./npc-scenes.ts";
+
 export const attributeNames = ["力量", "敏捷", "体质", "智力", "魅力", "感知", "魔力回路"] as const;
 export type Attribute = typeof attributeNames[number];
 
@@ -39,6 +41,7 @@ export interface CityPlan {
   startLocationId: string;
   locations: readonly CityLocation[];
   routes: readonly { from: string; to: string; turns: number }[];
+  npcAgendas?: readonly NpcAgenda[];
   finale?: { siteId: string; opensAt: number; closesAt: number; evidenceIds: readonly string[] };
   contender: {
     id: string;
@@ -60,7 +63,7 @@ export interface Scenario {
   servant: { name: string; className: string; ability: string; background?: string; assistSkills?: readonly string[] };
   rival: { id: string; name: string; motive: string; background?: string; trueName?: string };
   cityPlan?: CityPlan;
-  pact: { evidenceId: string; playerPromise: string; rivalPromise: string; sharedGoal?: string };
+  pact: { evidenceId: string; playerPromise: string; rivalPromise: string; sharedGoal?: string; signal?: string };
   sources: InvestigationSource[];
   clues: Clue[];
 }
@@ -92,6 +95,7 @@ export const demo: Scenario = {
   },
   pact: {
     evidenceId: "meeting-token",
+    signal: "铜扣",
     playerPromise: "护送传信人安全离开河岸",
     rivalPromise: "撤回侦察使魔并停止跟踪传信人",
   },

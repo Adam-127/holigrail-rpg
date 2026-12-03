@@ -1,5 +1,9 @@
 import { campaignView, contestOptions, contestPlan } from "./campaign.ts";
 import type { GrailApproach } from "./campaign.ts";
+import { checkD20 } from "./combat.ts";
+import { availableRapport, rapportAdjustment, witnessSourceId } from "./npc-roster.ts";
+import { mediateNpcScene, mediationOptions } from "./npc-scenes.ts";
+import type { NpcSceneState } from "./npc-scenes.ts";
 import type { Actor, Attribute, InvestigationSource, Scenario } from "./scenario.ts";
 
 export class RuleError extends Error {
@@ -11,10 +15,17 @@ export class RuleError extends Error {
   }
 }
 
+export const improvisedSkills = { 观察: "感知", 潜行: "敏捷", 地方知识: "智力", 魔术: "魔力回路" } as const;
+export const difficultyBands = { easy: 10, medium: 15, hard: 20 } as const;
+export type ImprovisedCheck = { skill: keyof typeof improvisedSkills; band: keyof typeof difficultyBands; basis: string };
+
 export type PlayerIntent =
   | { kind: "move"; locationId: string }
   | { kind: "investigate"; sourceId: string; assisted?: true }
   | { kind: "respond" }
+  | { kind: "rapport"; npcId: string }
+  | { kind: "mediate-npcs"; sceneId: string }
+  | { kind: "improvise"; skill: ImprovisedCheck["skill"]; band: ImprovisedCheck["band"] }
   | { kind: "withdraw" }
   | { kind: "negotiate"; offer: Offer }
   | { kind: "keep-pact" }
@@ -51,11 +62,13 @@ export interface CheckResult {
 export interface SceneEvent {
   kind: "clue-discovered" | "clue-missed" | "rival-contacted" | "contact-answered" | "retreated"
     | "pact-agreed" | "pact-kept" | "pact-broken" | "pact-expired" | "offer-refused" | "truce"
-    | "resource-spent" | "waited" | "moved" | "contender-patrol" | "rival-followed-up" | "servant-assisted"
+    | "resource-spent" | "waited" | "moved" | "contender-patrol" | "rival-followed-up" | "servant-assisted" | "rapport-changed"
+    | "prepared-ground" | "preparation-spent" | "npc-mediation"
     | "grail-emerged" | "grail-claimed" | "grail-shared" | "grail-lost";
   participants: string[];
   turn: number;
   narrative: string;
+  clueId?: string;
 }
 
 export interface SceneState {
@@ -69,11 +82,16 @@ export interface SceneState {
   pact: Pact | null;
   locationId?: string;
   patrolLocationId?: string;
+  patrolMove?: PatrolMove;
   patrolStrength?: number;
   patrolAdvanced?: boolean;
   rivalFollowedUp?: boolean;
+  rivalPressure?: boolean;
   rivalTruce?: boolean;
   servantAssisted?: boolean;
+  rapport?: Record<string, "trusted" | "wary">;
+  fieldPreparation?: Record<string, "ready" | "spent" | "missed">;
+  npcScenes?: NpcSceneState;
   ending: "retreated" | "allied" | "truce" | "claimed" | "defeated" | null;
 }
 
@@ -99,6 +117,18 @@ export interface ActionPreview {
   risk: string;
   timeCost: number;
   check: Check | null;
+  targetActorId?: string;
+  baseDifficulty?: number;
+  sealCost?: { amount: number; when: "success" | "attempt" };
+  interpretation?: ActionInterpretation;
+}
+
+export interface ActionInterpretation {
+  actionIndex: 0;
+  evidence: string;
+  constraints: string[];
+  explicitChoice?: true;
+  difficultyBasis?: string;
 }
 
 export interface PreparedAction {
@@ -117,6 +147,17 @@ export interface ActionLog {
   events: SceneEvent[];
   narration?: string;
   causedBy?: string;
+  playerInput?: string;
+  receipt?: {
+    intent: ActionIntent;
+    baseVersion: number;
+    timeCost: number;
+    timeSpent: number;
+    sealsSpent: number;
+    baseDifficulty: number | null;
+    targetActorId?: string;
+    interpretation?: ActionInterpretation;
+  };
 }
 
 interface RuleContext {
@@ -127,7 +168,8 @@ interface RuleContext {
 interface SettlementContext extends RuleContext {
   next: SceneState;
   check: CheckResult | null;
-  emit(kind: SceneEvent["kind"], narrative: string, participants?: string[], turn?: number): void;
+  targetActorId?: string;
+  emit(kind: SceneEvent["kind"], narrative: string, participants?: string[], turn?: number): SceneEvent;
 }
 
 interface ActionRule<Intent extends ActionIntent> {
@@ -204,6 +246,11 @@ function sceneArea(scenario: Scenario): string {
   return scenario.cityPlan?.area ?? "河岸";
 }
 
+export function canImprovise(scenario: Scenario, state: SceneState): boolean {
+  return !state.ending && !state.fieldPreparation?.[state.locationId ?? "demo"]
+    && scenario.sources.some((source) => sourceAvailable(state, source));
+}
+
 function acceptPact({ scenario, next, emit }: SettlementContext, offer: "evidence" | "command-seal") {
   next.pact = {
     participants: parties(scenario),
@@ -265,29 +312,44 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       if (assisted && !canAssist({ scenario, state }, source)) throw new RuleError("invalid-action", "英灵无法协助这次调查。");
       const patrolled = state.patrolLocationId !== undefined && source.locationId === state.patrolLocationId;
       const interference = patrolled ? state.patrolStrength ?? 2 : 0;
+      const hasWitness = source.id === witnessSourceId(scenario);
+      const witnessHelp = hasWitness ? rapportAdjustment(state, "witness") : 0;
+      const patrolResponse = patrolled && scenario.cityPlan ? rapportAdjustment(state, scenario.cityPlan.contender.id) : 0;
+      const preparation = state.fieldPreparation?.[state.locationId ?? "demo"] === "ready" ? 2 : 0;
       const risk = source.risk
         + (interference ? `对手使魔会干扰调查，情境修正减 ${interference} 点。` : "")
+        + (witnessHelp ? `值守人的态度使情境修正 ${witnessHelp > 0 ? "+" : ""}${witnessHelp}。` : "")
+        + (patrolResponse ? `巡守阵营的态度使情境修正 ${patrolResponse > 0 ? "+" : ""}${patrolResponse}。` : "")
+        + (preparation ? "临场准备使情境修正 +2，本次调查会用掉这项优势。" : "")
         + (assisted ? "消耗本局一次英灵协助，情境修正加 2 点。" : "");
       return {
         label: assisted ? `请${scenario.servant.name}协助 · ${source.label}` : source.label, risk, timeCost: 1,
         check: makeCheck(scenario.player, source.attribute, source.skill, source.difficulty,
-          source.circumstance - interference + (assisted ? 2 : 0)),
+          source.circumstance - interference + witnessHelp + patrolResponse + preparation + (assisted ? 2 : 0)),
       };
     },
-    apply({ scenario, state, next, check, emit }, { sourceId, assisted }) {
+    apply({ scenario, state, next, check, targetActorId, emit }, { sourceId, assisted }) {
       const source = scenario.sources.find(({ id }) => id === sourceId);
       const clue = scenario.clues.find(({ id }) => id === source?.clueId);
       if (!source || !clue || !check) throw new Error("调查场景缺少规则资料。");
       next.triedSources = [...state.triedSources, source.id];
+      const participants = [scenario.player.id];
+      if (assisted) participants.push("servant");
+      if (targetActorId === "witness" && source.id === witnessSourceId(scenario)) participants.push("witness");
       if (check.success) {
         if (!state.clueIds.includes(clue.id)) next.clueIds = [...state.clueIds, clue.id];
-        emit("clue-discovered", (source.finding ?? "") + clue.detail);
+        emit("clue-discovered", (source.finding ?? "") + clue.detail, participants).clueId = clue.id;
       } else {
-        emit("clue-missed", source.missed);
+        emit("clue-missed", source.missed, participants);
       }
       if (assisted) {
         next.servantAssisted = true;
         emit("servant-assisted", `${scenario.servant.name}协助了调查，已使用本局的协助机会。`, [scenario.player.id, "servant"]);
+      }
+      const sceneId = state.locationId ?? "demo";
+      if (state.fieldPreparation?.[sceneId] === "ready") {
+        next.fieldPreparation = { ...state.fieldPreparation, [sceneId]: "spent" };
+        emit("preparation-spent", "本次调查已用掉临场准备带来的优势。");
       }
     },
   },
@@ -317,6 +379,67 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       emit("contact-answered", `${scenario.rival.name}准时赴约，开口询问你愿意拿什么来换合作。`, parties(scenario));
     },
   },
+  rapport: {
+    suggestions: ({ scenario, state }) => availableRapport(scenario, state).map(({ id }) => ({ kind: "rapport", npcId: id })),
+    plan({ scenario, state }, { npcId }) {
+      const actor = availableRapport(scenario, state).find(({ id }) => id === npcId);
+      if (!actor) throw new RuleError("invalid-action", "当前无法争取此人的信任。");
+      const followUp = actor.role === "rival" ? "随后与此人议价" : "随后在此处调查";
+      return {
+        label: `向${actor.name}说明来意，争取信任`,
+        risk: `消耗一个时段。本局对这位人物可尝试一次。成功让${followUp}的情境修正 +2，失败则 −1。`,
+        timeCost: 1,
+        check: makeCheck(scenario.player, "魅力", "交涉", actor.role === "witness" ? 12 : 14),
+      };
+    },
+    apply({ scenario, state, next, check, emit }, { npcId }) {
+      const actor = availableRapport(scenario, state).find(({ id }) => id === npcId);
+      if (!actor || !check) throw new Error("交涉对象或检定缺失。");
+      next.rapport = { ...state.rapport, [npcId]: check.success ? "trusted" : "wary" };
+      emit("rapport-changed", check.success ? `${actor.name}听完来意，愿意在接下来的行动中配合。`
+        : `${actor.name}对这番陈述仍有疑虑，接下来的往来会更谨慎。`, [scenario.player.id, npcId]);
+    },
+  },
+  "mediate-npcs": {
+    suggestions: ({ scenario, state }) => mediationOptions(scenario, state).map(({ id }) => ({ kind: "mediate-npcs", sceneId: id })),
+    plan({ scenario, state }, { sceneId }) {
+      const agenda = mediationOptions(scenario, state).find(({ id }) => id === sceneId);
+      if (!agenda) throw new RuleError("invalid-action", "此处现在没有可调停的争执。");
+      return {
+        label: `劝双方停战 · ${agenda.label}`,
+        risk: "消耗一个时段。成功会促成停战，失败则双方自行继续行动。这场争执可调停一次。",
+        timeCost: 1,
+        check: makeCheck(scenario.player, "魅力", "交涉", 13),
+      };
+    },
+    apply({ scenario, state, next, check, emit }, { sceneId }) {
+      const agenda = mediationOptions(scenario, state).find(({ id }) => id === sceneId);
+      if (!agenda || !check) throw new Error("调停缺少场景或检定。");
+      const narrative = check.success ? "双方接受你的调停，收回参与交锋的使魔，暂时停战。" : "你的劝说未能化解争执，双方继续自行行动。";
+      next.npcScenes = mediateNpcScene(agenda, next, check.success, narrative);
+      emit("npc-mediation", narrative, [scenario.player.id, ...agenda.participants]);
+    },
+  },
+  improvise: {
+    plan({ scenario, state }, { skill, band }) {
+      if (!canImprovise(scenario, state) || !Object.hasOwn(improvisedSkills, skill) || !Object.hasOwn(difficultyBands, band)) {
+        throw new RuleError("invalid-action", "这里暂时无法进行临场准备。");
+      }
+      return {
+        label: `用「${skill}」做临场准备`,
+        risk: "消耗一个时段，此处仅可尝试一次。成功为此处下一次正式调查提供 +2，线索仍由调查结算。",
+        timeCost: 1,
+        check: makeCheck(scenario.player, improvisedSkills[skill], skill, difficultyBands[band]),
+      };
+    },
+    apply({ state, next, check, emit }) {
+      if (!check) throw new Error("临场准备缺少检定。");
+      const sceneId = state.locationId ?? "demo";
+      next.fieldPreparation = { ...state.fieldPreparation, [sceneId]: check.success ? "ready" : "missed" };
+      emit("prepared-ground", check.success ? "你的临场准备奏效，此处的下一次调查得到额外把握。"
+        : "这里的情况未能按你的设想展开，这次准备没有带来优势。");
+    },
+  },
   negotiate: {
     suggestions: (context) => (Object.keys(offers) as Offer[])
       .filter((offer) => offerUnavailable(context, offer) === null)
@@ -329,7 +452,12 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
         ? "交涉需一个时段。成交会消耗一道令咒，失败会失去这次出价机会。"
         : "交涉需一个时段。失败会失去这次出价机会。";
       const concession = offer === "goodwill" && context.state.rivalFollowedUp ? 2 : 0;
-      return { label, risk, timeCost: 1, check: makeCheck(context.scenario.player, "魅力", "交涉", difficulty - concession) };
+      const attitude = rapportAdjustment(context.state, context.scenario.rival.id);
+      return {
+        label, risk: risk + (attitude ? `对手的态度使情境修正 ${attitude > 0 ? "+" : ""}${attitude}。` : ""), timeCost: 1,
+        check: makeCheck(context.scenario.player, "魅力", "交涉", difficulty - concession, attitude),
+        ...(cost ? { sealCost: { amount: cost, when: "success" as const } } : {}),
+      };
     },
     apply(context, { offer }) {
       const { scenario, state, next, check, emit } = context;
@@ -387,6 +515,7 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       return {
         label: plan.title, risk: plan.risk + pactRisk, timeCost: 1,
         check: makeCheck(scenario.player, plan.attribute, plan.skill, plan.difficulty, plan.circumstance),
+        ...(approach === "seal" ? { sealCost: { amount: 1, when: "attempt" as const } } : {}),
       };
     },
     apply(context, { approach }) {
@@ -446,6 +575,7 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
     },
     apply({ scenario, next, emit }, { move }) {
       next.contact = "offered";
+      next.rivalPressure = move === "pressure";
       const narrative = move === "pressure"
         ? `一只使魔循迹而来，传来${scenario.rival.name}的话。他认出了你是御主，要求你到${sceneArea(scenario)}当面谈条件。`
         : `一张便笺送到你手里。${scenario.rival.name}认出了你是御主，提议见面谈一笔交易。`;
@@ -460,6 +590,7 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
     },
     apply({ scenario, state, next, emit }, { move }) {
       next.rivalFollowedUp = true;
+      if (move) next.rivalPressure = move === "pressure";
       const courier = move === "invite" ? "托传信人送来便笺" : "派使魔亲自前来";
       const introduction = move === "pressure" ? "让使魔转达，他" : move === "invite" ? "托传信人转告，他" : "";
       const action = state.contact === "offered" ? `${courier}。现在可以就地回应邀约，省去赴约的时段。`
@@ -483,6 +614,7 @@ const rules: { [Intent in ActionIntent as Intent["kind"]]: ActionRule<Intent> } 
       const site = plan?.locations.find(({ id }) => id === target);
       if (!contender || !site) throw new Error("第二阵营的巡守目标缺失。");
       next.patrolLocationId = site.id;
+      next.patrolMove = move;
       next.patrolAdvanced = followUp;
       next.patrolStrength = (move === "secure" ? 2 : 1) + (followUp && contender.goal === "guard" ? 1 : 0);
       const action = followUp
@@ -502,9 +634,9 @@ export function availableActions(scenario: Scenario, state: SceneState) {
   if (state.ending) return [];
   const context = { scenario, state };
   return Object.values(rules).flatMap((rule) => rule.suggestions?.(context) ?? []).map((intent) => {
-    const { label, check } = ruleFor(intent).plan(context, intent);
+    const { label, check, timeCost, sealCost } = ruleFor(intent).plan(context, intent);
     return {
-      intent, label,
+      intent, label, timeCost, sealCost,
       check: check ? { ability: check.ability, skill: check.skill, difficulty: check.difficulty } : null,
     };
   });
@@ -524,6 +656,7 @@ export function prepareAction(
     throw new RuleError("invalid-action", "当前角色无法执行这项行动。");
   }
   const preview = rule.plan({ scenario, state }, intent);
+  if (preview.check) preview.baseDifficulty = preview.check.difficulty;
   const deadline = scenario.cityPlan?.finale?.closesAt;
   if (deadline !== undefined && preview.timeCost > 0 && intent.kind !== "contest-grail") {
     const remaining = deadline - state.turn;
@@ -539,11 +672,8 @@ export function prepareAction(
 }
 
 function performCheck(check: Check, roll: number): CheckResult {
-  if (!Number.isInteger(roll) || roll < 1 || roll > 20) {
-    throw new RangeError("d20 骰点必须为 1–20 的整数。");
-  }
   const { attribute, training, circumstance, difficulty } = check;
-  const total = roll + attribute + training + circumstance;
+  const total = checkD20(roll) + attribute + training + circumstance;
   return { roll, attribute, training, circumstance, total, difficulty, success: total >= difficulty };
 }
 
@@ -564,9 +694,11 @@ export function settleAction(
   const next = { ...state, version: state.version + 1, turn };
   const events: SceneEvent[] = [];
   const context: SettlementContext = {
-    scenario, state, next, check,
+    scenario, state, next, check, targetActorId: preview.targetActorId,
     emit(kind, narrative, participants = [actorId], eventTurn = turn) {
-      events.push({ kind, participants, turn: eventTurn, narrative });
+      const event = { kind, participants, turn: eventTurn, narrative };
+      events.push(event);
+      return event;
     },
   };
   if (canComplete) ruleFor(intent).apply(context, intent);
@@ -578,6 +710,14 @@ export function settleAction(
   events.sort((first, second) => first.turn - second.turn);
   return {
     state: next,
-    log: { actionId: preview.id, actorId, label: preview.label, turn, check, events },
+    log: {
+      actionId: preview.id, actorId, label: preview.label, turn, check, events,
+      receipt: {
+        intent, baseVersion: prepared.baseVersion, timeCost: preview.timeCost, timeSpent: turn - state.turn,
+        sealsSpent: state.commandSeals - next.commandSeals, baseDifficulty: preview.baseDifficulty ?? preview.check?.difficulty ?? null,
+        ...(preview.targetActorId ? { targetActorId: preview.targetActorId } : {}),
+        ...(preview.interpretation ? { interpretation: preview.interpretation } : {}),
+      },
+    },
   };
 }

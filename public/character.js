@@ -8,35 +8,119 @@ function field(parent, name, label, type, settings = {}) {
 
 export function bindCharacterBuilder(api, startGame, hasModel) {
   const byId = (id) => document.getElementById(id);
+  const launch = byId("edit-character");
   const dialog = byId("character-dialog");
   const form = byId("character-form");
   const error = byId("character-error");
   const suggest = byId("suggest-tags");
   const confirm = byId("summon-character");
-  const back = byId("close-character");
+  const loading = byId("character-loading");
+  const close = byId("close-character");
+  const back = byId("character-back");
   const feedback = byId("tag-feedback");
+  const sections = [...form.querySelectorAll("[data-character-step]")];
+  const draftKey = "holigrail.character-draft.v1";
   let settings;
   let busy = false;
+  let current = 0;
+  let preview;
 
-  function scores(data) {
-    return Object.fromEntries(settings.attributes.map((attribute) => [attribute, Number(data.get(`attribute:${attribute}`))]));
+  function readForm() {
+    const data = new FormData(form);
+    return {
+      card: {
+        name: data.get("name"), background: data.get("background"), tags: data.getAll("tags"),
+        trainedSkills: data.getAll("skills"),
+        attributes: Object.fromEntries(settings.attributes.map((attribute) => {
+          const value = data.get(`attribute:${attribute}`);
+          return [attribute, value ? Number(value) : null];
+        })),
+      },
+      campaign: data.has("campaign"),
+    };
+  }
+
+  function loadDraft() {
+    try {
+      const value = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      return value?.card && Number.isInteger(value.step) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function storeDraft() {
+    if (!settings) return;
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({ step: current, ...readForm() }));
+    } catch {}
+    launch.textContent = "继续建卡";
+  }
+
+  function restoreDraft(draft) {
+    current = draft && draft.step >= 0 && draft.step < settings.steps.length ? draft.step : 0;
+    const card = draft?.card;
+    form.elements.namedItem("name").value = card?.name ?? "";
+    form.elements.namedItem("background").value = card?.background ?? "";
+    form.elements.namedItem("campaign").checked = draft?.campaign ?? true;
+    for (const attribute of settings.attributes) {
+      const value = card?.attributes?.[attribute];
+      form.elements.namedItem(`attribute:${attribute}`).value = value === null ? "" : value ?? "0";
+    }
+    for (const name of ["skills", "tags"]) {
+      const selected = name === "skills" ? card?.trainedSkills : card?.tags;
+      for (const input of form.querySelectorAll(`input[name="${name}"]`)) {
+        input.checked = Array.isArray(selected) && selected.includes(input.value);
+      }
+    }
   }
 
   function showCounts() {
     if (!settings) return;
-    const data = new FormData(form);
-    const left = settings.attributeBudget - Object.values(scores(data)).reduce((sum, value) => sum + value, 0);
+    const { card } = readForm();
+    const left = settings.attributeBudget - Object.values(card.attributes).reduce((sum, value) => sum + (value ?? 0), 0);
     byId("attribute-count").textContent = left < 0
       ? `超出 ${-left} 点 · 每项 0–${settings.attributeMax} 点`
       : `剩余 ${left} 点 · 每项 0–${settings.attributeMax} 点`;
-    byId("skill-count").textContent = `已选 ${data.getAll("skills").length} / ${settings.skillCount} 项`;
-    byId("tag-count").textContent = `已选 ${data.getAll("tags").length} / ${settings.tagMax} 个`;
+    byId("skill-count").textContent = `已选 ${card.trainedSkills.length} / ${settings.skillCount} 项`;
+    byId("tag-count").textContent = `已选 ${card.tags.length} / ${settings.tagMax} 个`;
+  }
+
+  function showStep(focus = true) {
+    const step = settings.steps[current];
+    for (const section of sections) section.hidden = section.dataset.characterStep !== step.id;
+    [...byId("character-steps").children].forEach((item, index) => {
+      if (index === current) item.setAttribute("aria-current", "step");
+      else item.removeAttribute("aria-current");
+    });
+    back.hidden = current === 0;
+    confirm.textContent = step.id === "confirm" ? "确认并召唤" : "下一步";
+    showCounts();
+    if (focus) sections.find((section) => !section.hidden)?.querySelector("h3")?.focus();
+  }
+
+  function showPreview({ character: { card }, servant }) {
+    const summary = byId("character-preview");
+    summary.replaceChildren();
+    const rows = [
+      ["御主", card.name], ["背景", card.background],
+      ["属性", Object.entries(card.attributes).map(([label, value]) => `${label} ${value}`).join("、")],
+      ["受训技能", card.trainedSkills.join("、")], ["背景标签", card.tags.join("、") || "无"],
+      ["契约英灵", `${servant.name} · ${servant.className}`], ["能力", servant.ability],
+    ];
+    for (const [label, value] of rows) {
+      const term = document.createElement("dt");
+      const fact = document.createElement("dd");
+      term.textContent = label;
+      fact.textContent = value;
+      summary.append(term, fact);
+    }
   }
 
   async function run(operation) {
     if (busy) return;
     busy = true;
-    suggest.disabled = confirm.disabled = back.disabled = true;
+    suggest.disabled = confirm.disabled = back.disabled = close.disabled = true;
     error.hidden = true;
     try {
       await operation();
@@ -46,17 +130,23 @@ export function bindCharacterBuilder(api, startGame, hasModel) {
     } finally {
       busy = false;
       suggest.disabled = confirm.disabled = !settings;
-      back.disabled = false;
+      back.disabled = close.disabled = false;
     }
   }
 
-  byId("edit-character").addEventListener("click", () => {
+  if (loadDraft()) launch.textContent = "继续建卡";
+  launch.addEventListener("click", () => {
     if (dialog.open) return;
     suggest.textContent = hasModel() ? "用 DeepSeek 建议标签" : "从背景建议标签";
     dialog.showModal();
-    if (settings) return;
+    if (settings) return showStep();
+    loading.hidden = false;
     run(async () => {
-      settings = await api("/api/characters/options");
+      try {
+        settings = await api("/api/characters/options");
+      } finally {
+        loading.hidden = true;
+      }
       byId("character-name").maxLength = settings.nameMax;
       byId("character-background").maxLength = settings.backgroundMax;
       for (const attribute of settings.attributes) {
@@ -66,15 +156,44 @@ export function bindCharacterBuilder(api, startGame, hasModel) {
       }
       for (const skill of settings.skills) field(byId("character-skills"), "skills", skill, "checkbox", { value: skill });
       for (const tag of settings.tags) field(byId("character-tags"), "tags", tag, "checkbox", { value: tag });
-      showCounts();
+      for (const step of settings.steps) {
+        const label = document.createElement("li");
+        label.textContent = step.label;
+        byId("character-steps").append(label);
+      }
+      restoreDraft(loadDraft());
+      if (settings.steps[current].id === "confirm") {
+        try {
+          preview = await api("/api/characters/preview", { card: readForm().card });
+          showPreview(preview);
+        } catch (failure) {
+          current = 0;
+          showStep();
+          throw failure;
+        }
+      }
+      showStep();
     });
   });
 
   dialog.addEventListener("cancel", (event) => {
     if (busy) event.preventDefault();
   });
-  back.addEventListener("click", () => dialog.close());
-  form.addEventListener("input", showCounts);
+  close.addEventListener("click", () => {
+    storeDraft();
+    dialog.close();
+  });
+  back.addEventListener("click", () => {
+    if (busy || current === 0) return;
+    error.hidden = true;
+    current -= 1;
+    storeDraft();
+    showStep();
+  });
+  form.addEventListener("input", () => {
+    showCounts();
+    storeDraft();
+  });
   suggest.addEventListener("click", () => run(async () => {
     const background = byId("character-background").value.trim();
     if (!background) throw new Error("请先填写背景。");
@@ -89,22 +208,35 @@ export function bindCharacterBuilder(api, startGame, hasModel) {
     const source = result.source === "model" ? "DeepSeek" : "本地规则";
     feedback.textContent = result.tags.length ? `${source}已建议标签，可以修改后确认。` : "可以手动选择合适的标签。";
     showCounts();
+    storeDraft();
   }));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     run(async () => {
       if (!settings) return;
-      const data = new FormData(form);
-      const attributes = scores(data);
-      const trainedSkills = data.getAll("skills");
-      const tags = data.getAll("tags");
-      if (Object.values(attributes).reduce((sum, value) => sum + value, 0) !== settings.attributeBudget) {
-        throw new Error(`请分配完 ${settings.attributeBudget} 点属性。`);
+      const step = settings.steps[current];
+      const { card, campaign } = readForm();
+      if (step.id === "confirm") {
+        await startGame(preview?.character.card ?? card, campaign);
+        try { sessionStorage.removeItem(draftKey); } catch {}
+        launch.textContent = "创建御主";
+        preview = undefined;
+        restoreDraft(null);
+        dialog.close();
+        return;
       }
-      if (trainedSkills.length !== settings.skillCount) throw new Error(`请选择 ${settings.skillCount} 项受训技能。`);
-      if (tags.length > settings.tagMax) throw new Error(`背景标签至多 ${settings.tagMax} 个。`);
-      await startGame({ name: data.get("name"), background: data.get("background"), attributes, trainedSkills, tags }, data.has("campaign"));
-      dialog.close();
+      if (settings.steps[current + 1].id === "confirm") {
+        const nextPreview = await api("/api/characters/preview", { card });
+        if (JSON.stringify(card) !== JSON.stringify(readForm().card)) return;
+        preview = nextPreview;
+        showPreview(preview);
+      } else {
+        await api("/api/characters/validate", { step: step.id, card });
+        if (JSON.stringify(card) !== JSON.stringify(readForm().card)) return;
+      }
+      current += 1;
+      storeDraft();
+      showStep();
     });
   });
 }

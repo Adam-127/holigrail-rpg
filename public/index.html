@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0a101b">
   <title>圣杯战争 · 文字跑团</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/play.js"></script>
@@ -11,45 +12,76 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <span class="title">圣杯战争</span>
-      <div class="row">
-        <button type="button" id="edit-character">创建御主</button>
+      <span class="title"><span class="brand-sigil" aria-hidden="true"></span>圣杯战争</span>
+      <nav class="topbar-actions" aria-label="战役操作">
         <button type="button" id="new-city">新开短团</button>
         <button type="button" id="browse-saves">存档</button>
         <button type="button" id="new-game">试玩 Demo</button>
-      </div>
+        <button type="button" class="primary" id="edit-character">创建御主</button>
+      </nav>
     </div>
   </header>
   <div class="layout">
-    <main>
-      <div class="scene-head">
-        <p id="city" class="place"></p>
-        <h1 id="scene">文字跑团</h1>
+    <main id="play-area">
+      <div class="scene-column">
+        <div class="scene-head">
+          <div class="scene-media" aria-hidden="true">
+            <img id="scene-art" alt="" width="1600" height="900" fetchpriority="high" decoding="async" hidden>
+          </div>
+          <div class="scene-caption">
+            <h1 id="scene">文字跑团</h1>
+            <p id="city" class="place"></p>
+          </div>
+          <p id="scene-turn" class="scene-turn" hidden></p>
+        </div>
+        <section class="story-panel panel" aria-labelledby="story-title">
+          <h2 id="story-title">跑团记录</h2>
+          <div id="chronicle" class="chronicle" role="log" aria-labelledby="story-title" tabindex="0"></div>
+          <p id="opening-status" class="muted" role="status" hidden></p>
+        </section>
+        <section id="people-panel" class="people-panel panel" aria-labelledby="people-title" hidden>
+          <h2 id="people-title">场景人物</h2>
+          <div id="people" class="people"></div>
+        </section>
+        <section id="npc-scenes" class="npc-scenes panel" aria-labelledby="npc-scenes-title" hidden>
+          <h2 id="npc-scenes-title">NPC 动态</h2>
+          <div id="npc-scene-current"></div>
+          <ol id="npc-scene-events" aria-label="目击的 NPC 互动"></ol>
+        </section>
       </div>
-      <div id="chronicle" class="chronicle" role="log" aria-label="跑团记录" tabindex="0"></div>
-      <p id="ending" class="ending" role="status" hidden></p>
-      <section id="preview" class="preview" aria-label="行动预览" hidden>
-        <h2 id="preview-title"></h2>
-        <p id="preview-risk"></p>
-        <p id="preview-check" class="muted"></p>
-        <div class="row">
-          <button class="primary" type="button" id="confirm-action">确认结算</button>
-          <button type="button" id="cancel-action">返回</button>
+      <div class="turn-column">
+        <section id="scene-dialogue" class="scene-dialogue panel" aria-labelledby="dialogue-title" hidden></section>
+        <p id="ending" class="ending" role="status" hidden></p>
+        <section id="preview" class="preview panel" aria-label="行动预览" hidden>
+          <h2 id="preview-title" tabindex="-1"></h2>
+          <p id="preview-risk"></p>
+          <p id="preview-check" class="muted"></p>
+          <p id="preview-cost" class="muted"></p>
+          <p id="preview-evidence" class="muted" hidden></p>
+          <div class="row">
+            <button class="primary" type="button" id="confirm-action">确认结算</button>
+            <button type="button" id="cancel-action">返回</button>
+          </div>
+        </section>
+        <div id="action-console" class="action-console panel" hidden>
+          <form id="action-form" class="action-form">
+            <label id="action-label" for="action-text">你打算怎么做？</label>
+            <div class="action-entry">
+              <textarea id="action-text" rows="2" maxlength="900" placeholder="例如：在阅览室查异常的借阅记录。"></textarea>
+              <div class="action-buttons">
+                <button class="primary" type="submit" id="send-action">提交行动</button>
+                <button type="submit" id="send-scene-action" hidden>作为正式行动提交</button>
+                <span id="model-status" class="muted"></span>
+              </div>
+            </div>
+          </form>
+          <div id="choices" class="choices" aria-label="可选行动"></div>
         </div>
-      </section>
-      <form id="action-form" class="action-form">
-        <label for="action-text">你打算怎么做？</label>
-        <textarea id="action-text" rows="2" maxlength="900" placeholder="例如：在阅览室查异常的借阅记录。"></textarea>
-        <div class="row">
-          <button class="primary" type="submit" id="send-action">提交行动</button>
-          <span id="model-status" class="muted"></span>
-        </div>
-      </form>
-      <div id="choices" class="choices" aria-label="可选行动"></div>
-      <p id="message" class="message" role="status"></p>
-      <button id="retry-story" type="button" hidden>重试 DM 叙述</button>
+        <p id="message" class="message" role="status"></p>
+        <button id="retry-story" type="button" hidden>重试 DM 叙述</button>
+      </div>
     </main>
-    <aside aria-label="战局记录">
+    <aside class="casebook panel" aria-label="战局记录">
       <section>
         <h2>战局</h2>
         <dl id="state"></dl>
@@ -77,43 +109,86 @@
       </section>
     </aside>
   </div>
-  <dialog id="character-dialog" class="character-dialog" aria-labelledby="character-title">
-    <form id="character-form" class="character-form">
-      <div class="dialog-head">
-        <h2 id="character-title">创建御主</h2>
-        <button id="close-character" type="button">返回</button>
-      </div>
-      <label class="text-field" for="character-name">御主姓名
-        <input id="character-name" name="name" type="text" autocomplete="off" required autofocus>
-      </label>
-      <fieldset>
-        <legend>属性</legend>
-        <p id="attribute-count" class="muted"></p>
-        <div id="character-attributes" class="attribute-fields"></div>
-      </fieldset>
-      <fieldset>
-        <legend>受训技能</legend>
-        <p id="skill-count" class="muted"></p>
-        <div id="character-skills" class="character-choices"></div>
-      </fieldset>
-      <label class="text-field" for="character-background">背景
-        <textarea id="character-background" name="background" rows="3" required></textarea>
-      </label>
-      <fieldset>
-        <legend>背景标签</legend>
-        <div class="row">
-          <button id="suggest-tags" type="button">建议标签</button>
-          <p id="tag-count" class="muted"></p>
+  <dialog id="dialogue-dialog" class="character-dialog dialogue-dialog" aria-labelledby="dialogue-title">
+    <div id="dialogue-card">
+      <div class="dialog-head dialogue-head">
+        <span id="dialogue-portrait" class="person-emblem" aria-hidden="true"></span>
+        <div class="dialogue-identity">
+          <h2 id="dialogue-title" tabindex="-1" autofocus></h2>
+          <p id="dialogue-state" class="muted"></p>
         </div>
-        <p id="tag-feedback" class="muted" role="status"></p>
-        <div id="character-tags" class="character-choices"></div>
-      </fieldset>
-      <p id="character-error" class="message" role="alert" hidden></p>
-      <label><input name="campaign" type="checkbox" checked>召唤后开启随机城市短团</label>
-      <div class="row">
-        <button id="summon-character" class="primary" type="submit">确认标签并召唤</button>
+        <button id="close-dialogue" type="button">返回</button>
       </div>
-    </form>
+      <p id="dialogue-background"></p>
+      <div id="dialogue-log" class="dialogue-log" role="log" aria-label="人物对话" tabindex="0"></div>
+      <div id="dialogue-topics" class="row" aria-label="可聊话题"></div>
+      <form id="dialogue-form" class="action-form">
+        <label for="dialogue-text">你想说什么？</label>
+        <textarea id="dialogue-text" rows="2" maxlength="600" placeholder="例如：今晚你巡查时看见了什么？"></textarea>
+        <div class="row">
+          <button id="send-dialogue" class="primary" type="submit">发送对话</button>
+        </div>
+      </form>
+      <p id="dialogue-status" class="muted" role="status"></p>
+      <details id="dialogue-actions-panel" class="dialogue-actions" hidden>
+        <summary>与此人相关的行动</summary>
+        <div id="dialogue-actions" class="row"></div>
+      </details>
+      <p id="dialogue-error" class="message" role="alert" hidden></p>
+    </div>
+  </dialog>
+  <dialog id="character-dialog" class="character-dialog" aria-labelledby="character-title">
+    <div class="creation-layout">
+      <div class="creation-art" aria-hidden="true"></div>
+      <form id="character-form" class="character-form" novalidate>
+        <div class="dialog-head">
+          <h2 id="character-title">创建御主</h2>
+          <button id="close-character" type="button">保存草稿并关闭</button>
+        </div>
+        <nav aria-label="建卡步骤"><ol id="character-steps" class="character-steps"></ol></nav>
+        <p id="character-loading" class="muted" role="status" hidden>正在读取建卡规则…</p>
+        <section data-character-step="identity" class="character-step" hidden>
+          <h3 tabindex="-1">姓名与背景</h3>
+          <label class="text-field" for="character-name">御主姓名
+            <input id="character-name" name="name" type="text" autocomplete="off" required>
+          </label>
+          <label class="text-field" for="character-background">背景
+            <textarea id="character-background" name="background" rows="4" required placeholder="写下你的御主来自哪里，以及为何参加圣杯战争。"></textarea>
+          </label>
+        </section>
+        <section data-character-step="attributes" class="character-step" hidden>
+          <h3 tabindex="-1">分配属性</h3>
+          <p id="attribute-count" class="muted"></p>
+          <div id="character-attributes" class="attribute-fields"></div>
+        </section>
+        <section data-character-step="skills" class="character-step" hidden>
+          <h3 tabindex="-1">选择受训技能</h3>
+          <p class="muted">使用受训技能检定时，加 2 点熟练加值。</p>
+          <p id="skill-count" class="muted"></p>
+          <div id="character-skills" class="character-choices"></div>
+        </section>
+        <section data-character-step="tags" class="character-step" hidden>
+          <h3 tabindex="-1">选择背景标签</h3>
+          <p class="muted">标签和属性一起决定与你相契的英灵。</p>
+          <div class="row">
+            <button id="suggest-tags" type="button">建议标签</button>
+            <p id="tag-count" class="muted"></p>
+          </div>
+          <p id="tag-feedback" class="muted" role="status"></p>
+          <div id="character-tags" class="character-choices"></div>
+        </section>
+        <section data-character-step="confirm" class="character-step" hidden>
+          <h3 tabindex="-1">核对御主和英灵</h3>
+          <dl id="character-preview"></dl>
+          <label><input name="campaign" type="checkbox" checked>召唤后开启随机城市短团</label>
+        </section>
+        <p id="character-error" class="message" role="alert" hidden></p>
+        <div class="row creation-actions">
+          <button id="character-back" type="button" hidden>上一步</button>
+          <button id="summon-character" class="primary" type="submit" disabled>下一步</button>
+        </div>
+      </form>
+    </div>
   </dialog>
   <dialog id="city-dialog" class="character-dialog" aria-labelledby="city-title">
     <form id="city-form" class="character-form">

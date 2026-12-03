@@ -4,7 +4,10 @@ import { shenQichiBackground } from "./scenario.ts";
 const locations = [
   { id: "sihang", name: "四行仓库沿岸", skill: "历史知识", ability: "智力" },
   { id: "fujian", name: "福建路桥", skill: "观察", ability: "感知" },
-  { id: "sichuan", name: "四川路桥", skill: "地方知识", ability: "智力" },
+  {
+    id: "sichuan", name: "四川路桥", skill: "地方知识", ability: "智力",
+    lead: "在四川路桥核对值守交接记录",
+  },
   { id: "zhapu", name: "乍浦路桥", skill: "交涉", ability: "魅力" },
   { id: "waibaidu", name: "外白渡桥", skill: "魔术", ability: "魔力回路" },
 ] as const;

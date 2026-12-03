@@ -24,6 +24,34 @@ const profile = {
   tags: ["研习典籍"],
 };
 
+test("建卡向导按步骤校验，预览与确认召唤共用同一份角色卡规则", async () => {
+  using game = openGame(":memory:");
+  const app = createApp(game);
+  const settings = await app(request("/api/characters/options"));
+  const options = await settings.json() as { steps: { id: string }[] };
+  assert.deepEqual(options.steps.map(({ id }) => id), ["identity", "attributes", "skills", "tags", "confirm"]);
+  const inputs = [
+    ["identity", { name: "林澄", background: profile.background }, { name: "", background: profile.background }],
+    ["attributes", { attributes: profile.attributes }, { attributes: { ...profile.attributes, 感知: 2 } }],
+    ["skills", { trainedSkills: profile.trainedSkills }, { trainedSkills: ["观察"] }],
+    ["tags", { tags: profile.tags }, { tags: ["自创标签"] }],
+  ] as const;
+  for (const [step, card, invalid] of inputs) {
+    assert.equal((await app(request("/api/characters/validate", { step, card }))).status, 200);
+    assert.equal((await app(request("/api/characters/validate", { step, card: invalid }))).status, 422);
+  }
+  const previewed = await app(request("/api/characters/preview", { card: { ...profile, name: " 林澄 " } }));
+  assert.equal(previewed.status, 200);
+  const preview = await previewed.json() as Pick<GameView, "character" | "servant">;
+  assert.equal(preview.character?.card.name, "林澄");
+  assert.deepEqual(game.listGames(), []);
+  const created = await app(request("/api/games", { character: preview.character?.card }));
+  assert.equal(created.status, 201);
+  const view = await created.json() as GameView;
+  assert.deepEqual(view.character, preview.character);
+  assert.deepEqual(view.servant, preview.servant);
+});
+
 test("确认御主卡后召唤历史英灵，新御主的训练进入检定并可随存档恢复", async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "holigrail-character-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));

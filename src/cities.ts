@@ -82,10 +82,15 @@ export function cityOpening(base: Scenario, seedInput: unknown, selection: unkno
     rival,
     cityPlan: {
       seed, area: city.area, startLocationId: start, locations: sites, routes: city.routes, contender,
+      npcAgendas: [
+        { id: "watch-exchange", kind: "exchange", label: "值守交接", locationId: start, startsAt: 1, participants: ["servant", "witness"] },
+        { id: "ward-dispute", kind: "dispute", label: "结界节点争执", locationId: contender.searchLocationId, startsAt: 3, participants: [rival.id, contender.id] },
+      ],
       finale: { siteId: finale, opensAt: 6, closesAt: 8, evidenceIds: [rivalClue, contenderClue] },
     },
     pact: {
       evidenceId: rivalClue,
+      signal: token,
       playerPromise: "护送传信人离开争夺区域",
       rivalPromise: "撤回侦察使魔并停止跟踪传信人",
       sharedGoal: "共同封存圣杯",

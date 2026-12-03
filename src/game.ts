@@ -1,13 +1,16 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { campaignView } from "./campaign.ts";
-import { confirmCharacter, summon } from "./characters.ts";
+import { buildCharacter } from "./characters.ts";
 import type { CharacterSummon } from "./characters.ts";
 import { cityOpening } from "./cities.ts";
+import { dialogueAction, dialogueContext, dialoguePeople, dialogueTopics, hiddenDialogueTerms } from "./dialogue.ts";
+import type { DialogueEntry, DialogueInput } from "./dialogue.ts";
 import { dmHistory, dmRelationshipHistory, npcContext, openingDossier } from "./model-context.ts";
 import type { SavedAction } from "./model-context.ts";
-import { RuleError, availableActions, contenderCanAct, prepareAction, rivalCanAct, rivalCanFollowUp, settleAction } from "./rules.ts";
-import type { ActionIntent, ActionLog, ActionPreview, CheckProposal, PatrolMove, PlayerIntent, PreparedAction, RivalMove, SceneState } from "./rules.ts";
+import { advanceNpcScenes, npcSceneObservations, npcSceneView } from "./npc-scenes.ts";
+import { RuleError, availableActions, canImprovise, contenderCanAct, prepareAction, rivalCanAct, rivalCanFollowUp, settleAction } from "./rules.ts";
+import type { ActionIntent, ActionInterpretation, ActionLog, ActionPreview, CheckProposal, PatrolMove, PlayerIntent, PreparedAction, RivalMove, SceneState } from "./rules.ts";
 import { demo } from "./scenario.ts";
 import type { Actor, CityLocation, Clue, Scenario } from "./scenario.ts";
 
@@ -25,6 +28,8 @@ interface Save {
   pending: (PreparedAction & { playerInput?: string })[];
   history: SavedAction[];
   metrics: GameMetrics;
+  dialogue?: DialogueEntry[];
+  openingPresentation?: { narrative: string; suggestions: string[] };
 }
 
 type LegacySave = Omit<Save, "schemaVersion" | "opening" | "state" | "metrics"> & {
@@ -59,6 +64,8 @@ export interface GameView {
   city: string;
   scene: string;
   opening: string;
+  openingNarrative?: string;
+  openingChoices?: string[];
   dossier: ReturnType<typeof openingDossier>;
   player: Actor;
   servant: Scenario["servant"];
@@ -66,8 +73,11 @@ export interface GameView {
   character: CharacterSummon | null;
   cityRun: CityRunView | null;
   actions: ReturnType<typeof availableActions>;
+  canImprovise: boolean;
   clues: Clue[];
   history: ActionLog[];
+  people: ReturnType<typeof dialoguePeople>;
+  npcScenes: ReturnType<typeof npcSceneView>;
   ending: SceneState["ending"];
   commandSeals: number;
   pact: SceneState["pact"];
@@ -124,11 +134,16 @@ function visibleCity(scenario: Scenario, state: SceneState): CityRunView | null 
   return { seed: plan.seed, current, locations: plan.locations, rivals, campaign: campaignView(scenario, state) };
 }
 
-function publicAction({ actionId, actorId, label, turn, check, events, narration, causedBy }: SavedAction): ActionLog {
+function publicAction({ actionId, actorId, label, turn, check, events, narration, causedBy, receipt }: SavedAction): ActionLog {
   return {
     actionId, actorId, label, turn, check, events,
     ...(narration === undefined ? {} : { narration }),
     ...(causedBy === undefined ? {} : { causedBy }),
+    ...(receipt === undefined ? {} : { receipt: {
+      intent: receipt.intent, baseVersion: receipt.baseVersion,
+      timeCost: receipt.timeCost, timeSpent: receipt.timeSpent, sealsSpent: receipt.sealsSpent, baseDifficulty: receipt.baseDifficulty,
+      ...(receipt.targetActorId ? { targetActorId: receipt.targetActorId } : {}),
+    } }),
   };
 }
 
@@ -144,6 +159,8 @@ function publicGame(id: string, save: Save): GameView {
     city: scenario.city,
     scene: cityRun?.current.name ?? scenario.scene,
     opening: scenario.opening,
+    openingNarrative: save.openingPresentation?.narrative,
+    openingChoices: save.openingPresentation?.suggestions,
     dossier: openingDossier(scenario, character?.card.background),
     player: structuredClone(scenario.player),
     servant: { ...scenario.servant },
@@ -151,8 +168,11 @@ function publicGame(id: string, save: Save): GameView {
     character,
     cityRun,
     actions: availableActions(scenario, state),
+    canImprovise: canImprovise(scenario, state),
     clues: scenario.clues.filter((clue) => state.clueIds.includes(clue.id)).map((clue) => ({ ...clue })),
     history: save.history.map(publicAction),
+    people: dialoguePeople(scenario, state, save.dialogue ?? []),
+    npcScenes: npcSceneView(scenario, state),
     ending: save.state.ending,
     commandSeals: save.state.commandSeals,
     pact: save.state.pact,
@@ -160,10 +180,32 @@ function publicGame(id: string, save: Save): GameView {
   };
 }
 
+function dialogueRoom(save: Save, actorId: string) {
+  const { state, opening: { scenario } } = save;
+  const entries = save.dialogue ?? [];
+  const person = dialoguePeople(scenario, state, entries).find(({ id }) => id === actorId);
+  if (!person) throw new RuleError("not-found", "当前没有这位可接触的人物。");
+  return {
+    person,
+    history: entries.filter((entry) => entry.actorId === actorId),
+    topics: person.canSpeak ? dialogueTopics : [],
+    actions: availableActions(scenario, state).filter(({ intent }) => dialogueAction(actorId, scenario, state, intent)),
+  };
+}
+
+function findExchange(save: Save, actorId: string, input: DialogueInput) {
+  const entry = save.dialogue?.find(({ requestId }) => requestId === input.requestId);
+  if (entry && (entry.actorId !== actorId || entry.text !== input.text || entry.topic !== input.topic)) {
+    throw new RuleError("invalid-action", "这条对话编号已经用于其他内容。");
+  }
+  return entry;
+}
+
 export function openGame(
   databasePath: string,
   roll: () => number = () => randomInt(1, 21),
   openingScenario: Scenario = demo,
+  npcRoll: () => number = () => randomInt(1, 21),
 ) {
   const database = new DatabaseSync(databasePath);
   database.exec(`
@@ -198,7 +240,7 @@ export function openGame(
     }
   }
 
-  function createSave(opening: Opening): GameView {
+  function createSave(opening: Opening, openingPresentation?: Save["openingPresentation"]): GameView {
     const id = randomUUID();
     const { scenario } = opening;
     const save: Save = {
@@ -208,14 +250,15 @@ export function openGame(
       pending: [],
       history: [],
       metrics: initialMetrics(),
+      openingPresentation,
     };
     insert.run(id, JSON.stringify(save));
     return publicGame(id, save);
   }
 
   function createCharacterSave(scenario: Scenario, input: unknown): GameView {
-    const card = confirmCharacter(input);
-    const { servant, character } = summon(card);
+    const { servant, character } = buildCharacter(input);
+    const { card } = character;
     const player = {
       id: scenario.player.id,
       name: card.name,
@@ -256,6 +299,66 @@ export function openGame(
     getGame(id: string): GameView {
       return publicGame(id, load(id));
     },
+    openingContext(id: string) {
+      const save = load(id);
+      const { openingPresentation, opening: { scenario, character } } = save;
+      const state = initialState(scenario);
+      const opportunities = availableActions(scenario, state).filter(({ intent }) => intent.kind === "investigate" || intent.kind === "move");
+      const context = {
+        city: scenario.city, scene: scenario.scene, premise: scenario.background ?? scenario.opening,
+        canonicalOpening: scenario.opening,
+        player: { name: scenario.player.name, background: character?.card.background ?? scenario.playerBackground },
+        servant: { name: scenario.servant.name, className: scenario.servant.className, background: scenario.servant.background },
+        sceneSlice: {
+          people: dialoguePeople(scenario, state, []).map(({ id: actorId, name, title }) => ({ id: actorId, name, title })),
+          availableInvestigations: opportunities.filter(({ intent }) => intent.kind === "investigate"),
+          availableExits: opportunities.filter(({ intent }) => intent.kind === "move"),
+        },
+      };
+      const contender = scenario.cityPlan?.contender;
+      return {
+        openingPresentation, context, opportunities,
+        hidden: [scenario.rival.name, ...(contender ? [contender.name] : []), ...hiddenDialogueTerms(scenario, state.clueIds)],
+      };
+    },
+    saveOpening(id: string, narrative: string, suggestions: string[]) {
+      return transact(id, (save) => save.openingPresentation ??= { narrative, suggestions });
+    },
+    getDialogue(id: string, actorId: string) {
+      return dialogueRoom(load(id), actorId);
+    },
+    prepareDialogue(id: string, actorId: string, input: DialogueInput) {
+      const save = load(id);
+      const { state, opening: { scenario } } = save;
+      const room = dialogueRoom(save, actorId);
+      if (findExchange(save, actorId, input)) return { room } as const;
+      if (!room.person.canSpeak) throw new RuleError("invalid-action", "目前无法与这位人物继续对话。");
+      const context = dialogueContext(scenario, state, room.history, save.history, actorId, input);
+      if (!context) throw new RuleError("not-found", "当前没有这位可接触的人物。");
+      return {
+        context, version: state.version, exchangeCount: room.history.length,
+        hidden: hiddenDialogueTerms(scenario, context.knownClues.map(({ id }) => id)),
+      } as const;
+    },
+    saveDialogue(
+      id: string, actorId: string, input: DialogueInput, version: number, exchangeCount: number,
+      said: Pick<DialogueEntry, "reply" | "source">,
+    ) {
+      return transact(id, (save) => {
+        if (findExchange(save, actorId, input)) return dialogueRoom(save, actorId);
+        if (save.state.version !== version) {
+          throw new RuleError("stale-action", "人物状态或对话已变化，请查看最新记录后再发送。");
+        }
+        const room = dialogueRoom(save, actorId);
+        if (!room.person.canSpeak || room.history.length !== exchangeCount) {
+          throw new RuleError("stale-action", "人物状态或对话已变化，请查看最新记录后再发送。");
+        }
+        const { scenario } = save.opening;
+        const scene = visibleCity(scenario, save.state)?.current.name ?? scenario.scene;
+        (save.dialogue ??= []).push({ ...input, actorId, scene, turn: save.state.turn, version, ...said });
+        return dialogueRoom(save, actorId);
+      });
+    },
     dmContext(id: string, actionId?: string) {
       const save = load(id);
       const { scenario, character } = save.opening;
@@ -271,6 +374,10 @@ export function openGame(
         playerInput: action?.playerInput,
         history: dmHistory(save.history, before),
         relationshipEvents: dmRelationshipHistory(save.history, before),
+        recentDialogue: (save.dialogue ?? []).filter(({ version }) => !action || version <= (action.receipt?.baseVersion ?? -1))
+          .slice(-6).map(({ actorId, turn: when, text, reply }) => ({ actorId, turn: when, text, reply })),
+        npcActivity: npcSceneObservations(scenario, save.state)
+          .filter((entry) => !action || entry.turn <= action.turn - (action.receipt?.timeSpent ?? 0)).slice(-6),
       };
     },
     listGames() {
@@ -292,9 +399,13 @@ export function openGame(
       }).filter((entry) => entry !== null);
     },
     replayGame(id: string): GameView {
-      return createSave(load(id).opening);
+      const { opening, openingPresentation } = load(id);
+      return createSave(opening, openingPresentation);
     },
-    prepareAction(id: string, intent: PlayerIntent, expectedVersion?: number, proposal?: CheckProposal | null, playerInput?: string): ActionPreview {
+    prepareAction(
+      id: string, intent: PlayerIntent, expectedVersion?: number, proposal?: CheckProposal | null,
+      submission?: { text?: string; interpretation?: ActionInterpretation; targetActorId?: string },
+    ): ActionPreview {
       return transact(id, (save) => {
         if (expectedVersion !== undefined && save.state.version !== expectedVersion) {
           throw new RuleError("stale-action", "局面已变化，请重新准备行动。");
@@ -302,16 +413,30 @@ export function openGame(
         const { scenario } = save.opening;
         const { state } = save;
         const prepared = prepareAction(scenario, state, scenario.player.id, intent, `${state.version}.${randomUUID()}`);
+        const { text, interpretation, targetActorId } = submission ?? {};
+        if (targetActorId !== undefined) {
+          if (!dialoguePeople(scenario, state, save.dialogue ?? []).some(({ id }) => id === targetActorId)
+            || !dialogueAction(targetActorId, scenario, state, intent)) {
+            throw new RuleError("invalid-action", "这项行动无法绑定到当前人物。");
+          }
+          prepared.preview.targetActorId = targetActorId;
+        }
         if (proposal !== undefined) {
           const check = prepared.preview.check;
           if (proposal === null ? check !== null : !check
             || proposal.ability !== check.ability || proposal.skill !== check.skill
-            || !Number.isInteger(proposal.difficulty) || Math.abs(proposal.difficulty - check.difficulty) > 2) {
-            throw new RuleError("invalid-action", "DM 提议的检定超出此行动的规则范围，请重新描述或选择行动。");
+            || proposal.difficulty !== check.difficulty) {
+            throw new RuleError("invalid-action", "DM 提议的属性、技能或难度与本地规则不符，请重新描述或选择行动。");
           }
-          if (check && proposal) check.difficulty = proposal.difficulty;
         }
-        save.pending = [...save.pending.slice(-15), { ...prepared, playerInput }];
+        if (interpretation) {
+          if (prepared.preview.sealCost && !interpretation.explicitChoice && (!interpretation.evidence.includes("令咒")
+            || /(?:不用|不使用|不要用|不花|不消耗|不献|不拿|别用|别花|不动|保留|(?:先|只)问).{0,8}令咒|令咒.{0,5}(?:不能|不要|不用|保留)/u.test(text ?? ""))) {
+            throw new RuleError("invalid-action", "消耗令咒需要明确授权。可以换一种描述，或直接选择相应行动查看代价。");
+          }
+          prepared.preview.interpretation = interpretation;
+        }
+        save.pending = [...save.pending.slice(-15), { ...prepared, playerInput: text }];
         return prepared.preview;
       });
     },
@@ -328,8 +453,13 @@ export function openGame(
       if (pending.preview.check) possible.push(settleAction(scenario, save.state, pending, () => 20).state);
       const turn = lowRoll.turn;
       const followUp = possible.some((state) => rivalCanFollowUp(scenario, state));
+      const ownDialogue = (actorId: string) => (save.dialogue ?? []).filter((entry) => entry.actorId === actorId)
+        .slice(-4).map(({ turn: when, text, reply }) => ({ turn: when, text, reply }));
       const rival = possible.some((state) => rivalCanAct(state)) || followUp ? {
         ...npcContext(save.history, scenario.rival),
+        npcActivity: npcSceneObservations(scenario, save.state, scenario.rival.id).slice(-6),
+        conversations: ownDialogue(scenario.rival.id),
+        rapport: save.state.rapport?.[scenario.rival.id],
         motive: scenario.rival.motive,
         known: followUp ? "你先前提出过会面，可以传达新的接触条件。"
           : `你的使魔在${scenario.cityPlan?.area ?? "河岸"}发现了另一名御主，你暂时无法确定其意图。`,
@@ -345,6 +475,9 @@ export function openGame(
       const target = scenario.cityPlan?.locations.find(({ id: siteId }) => siteId === (moving ? other.followLocationId : other?.searchLocationId));
       const contender = other && target && possible.some((state) => contenderCanAct(scenario, state)) ? {
         ...npcContext(save.history, other),
+        npcActivity: npcSceneObservations(scenario, save.state, other.id).slice(-6),
+        conversations: ownDialogue(other.id),
+        rapport: save.state.rapport?.[other.id],
         motive: other.goal === "guard" ? "守住已发现的结界节点" : "沿着自己发现的魔力回响追查下一个节点",
         known: `当前可在${target.name}部署使魔，其他阵营的调查进展未知。`,
         resources: "可以集中使魔强化巡守，也可以保持低强度观察。",
@@ -370,7 +503,8 @@ export function openGame(
           throw new RuleError("not-found", "找不到这项已准备的行动，请重新准备。");
         }
         const { scenario } = save.opening;
-        const result = settleAction(scenario, save.state, prepared, roll);
+        const before = save.state;
+        const result = settleAction(scenario, before, prepared, roll);
         save.state = result.state;
         recordAction(save, result.log, prepared.playerInput);
         save.pending = [];
@@ -384,8 +518,9 @@ export function openGame(
           const move = patrolMove ?? (contender.goal === "guard" ? "secure" : "observe");
           resolveOpponent(save, contender.id, { kind: "contender-patrol", move }, actionId);
         }
+        save.state.npcScenes = advanceNpcScenes(scenario, before, save.state, npcRoll);
         if (save.state.ending) save.metrics.endedAt = Date.now();
-        return { ...result.log, game: publicGame(id, save) };
+        return { ...publicAction(result.log), game: publicGame(id, save) };
       });
     },
     recordModelCall(id: string, elapsedMs: number, tokens: number) {

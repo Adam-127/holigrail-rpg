@@ -2,7 +2,6 @@ import type { ActionLog, SceneEvent } from "./rules.ts";
 import type { Scenario } from "./scenario.ts";
 
 export interface SavedAction extends ActionLog {
-  playerInput?: string;
   scene?: string;
 }
 
@@ -47,7 +46,7 @@ export function dmHistory(history: readonly SavedAction[], before: number) {
 
 const relationshipEvents = new Set<SceneEvent["kind"]>([
   "rival-contacted", "contact-answered", "rival-followed-up", "offer-refused", "truce",
-  "pact-agreed", "pact-kept", "pact-broken", "pact-expired", "grail-shared",
+  "pact-agreed", "pact-kept", "pact-broken", "pact-expired", "grail-shared", "rapport-changed",
 ]);
 
 export function dmRelationshipHistory(history: readonly SavedAction[], before: number) {
@@ -56,7 +55,14 @@ export function dmRelationshipHistory(history: readonly SavedAction[], before: n
     .map(({ turn, kind, participants, narrative }) => ({ turn, kind, participants, narrative })));
 }
 
-const observableNpcEvents = new Set<SceneEvent["kind"]>([...relationshipEvents, "contender-patrol"]);
+const observableNpcEvents = new Set<SceneEvent["kind"]>([
+  ...relationshipEvents, "contender-patrol", "clue-discovered", "clue-missed", "servant-assisted",
+]);
+
+export function npcObservedEvents(history: readonly ActionLog[], actorId: string) {
+  return history.flatMap(({ events }) => events.filter(({ kind, participants }) => kind === "grail-emerged"
+    || (observableNpcEvents.has(kind) && participants.includes(actorId))));
+}
 
 export function npcContext(history: readonly ActionLog[], actor: { id: string; name: string; trueName?: string; background?: string }) {
   return {
@@ -65,8 +71,6 @@ export function npcContext(history: readonly ActionLog[], actor: { id: string; n
     name: actor.name,
     background: actor.background,
     servantTrueName: actor.trueName,
-    history: history.flatMap(({ events }) => events.filter(({ kind, participants }) => kind === "grail-emerged"
-      || (observableNpcEvents.has(kind) && participants.includes(actor.id))))
-      .slice(-8).map(({ turn, kind, narrative }) => ({ turn, kind, narrative })),
+    history: npcObservedEvents(history, actor.id).slice(-8).map(({ turn, kind, narrative }) => ({ turn, kind, narrative })),
   };
 }

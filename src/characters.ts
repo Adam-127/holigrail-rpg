@@ -20,6 +20,13 @@ const backgroundKeywords: Record<BackgroundTag, readonly string[]> = {
 };
 
 export const characterOptions = {
+  steps: [
+    { id: "identity", label: "姓名与背景" },
+    { id: "attributes", label: "属性" },
+    { id: "skills", label: "受训技能" },
+    { id: "tags", label: "背景标签" },
+    { id: "confirm", label: "确认召唤" },
+  ] as const,
   attributes: attributeNames,
   skills,
   tags,
@@ -119,10 +126,13 @@ function selectLabels<Label extends string>(
   return choices.filter((choice) => value.includes(choice));
 }
 
-export function confirmCharacter(value: unknown): CharacterCard {
-  if (!isRecord(value) || !isRecord(value.attributes)) throw new CharacterError("请填写完整的御主卡。");
-  const { attributeBudget, attributeMax, skillCount, tagMax, nameMax } = characterOptions;
-  const input = value.attributes;
+function readIdentity(value: Record<string, unknown>) {
+  return { name: readText(value.name, characterOptions.nameMax, "御主姓名"), background: readBackground(value.background) };
+}
+
+function readAttributes(input: unknown): CharacterCard["attributes"] {
+  const { attributeBudget, attributeMax } = characterOptions;
+  if (!isRecord(input)) throw new CharacterError("请为七项属性分配点数。");
   if (Object.keys(input).length !== attributeNames.length) throw new CharacterError("请为七项属性分配点数。");
   const scores = attributeNames.map((attribute) => {
     const score = input[attribute];
@@ -134,12 +144,36 @@ export function confirmCharacter(value: unknown): CharacterCard {
   if (scores.reduce((total, [, score]) => total + score, 0) !== attributeBudget) {
     throw new CharacterError(`七项属性共需分配 ${attributeBudget} 点。`);
   }
+  return Object.fromEntries(scores) as CharacterCard["attributes"];
+}
+
+function readSkills(value: unknown) {
+  const { skillCount } = characterOptions;
+  return selectLabels(value, skills, skillCount, skillCount, `请选择 ${skillCount} 项受训技能。`);
+}
+
+function readTags(value: unknown) {
+  const { tagMax } = characterOptions;
+  return selectLabels(value, tags, 0, tagMax, `请确认至多 ${tagMax} 个背景标签。`);
+}
+
+export function validateCharacterStep(step: unknown, value: unknown): void {
+  if (!isRecord(value)) throw new CharacterError("请填写本步骤的御主资料。");
+  switch (step) {
+    case "identity": readIdentity(value); return;
+    case "attributes": readAttributes(value.attributes); return;
+    case "skills": readSkills(value.trainedSkills); return;
+    case "tags": readTags(value.tags); return;
+    case "confirm": confirmCharacter(value); return;
+    default: throw new CharacterError("找不到这一步建卡流程。");
+  }
+}
+
+export function confirmCharacter(value: unknown): CharacterCard {
+  if (!isRecord(value)) throw new CharacterError("请填写完整的御主卡。");
   return {
-    name: readText(value.name, nameMax, "御主姓名"),
-    attributes: Object.fromEntries(scores) as CharacterCard["attributes"],
-    trainedSkills: selectLabels(value.trainedSkills, skills, skillCount, skillCount, `请选择 ${skillCount} 项受训技能。`),
-    background: readBackground(value.background),
-    tags: selectLabels(value.tags, tags, 0, tagMax, `请确认至多 ${tagMax} 个背景标签。`),
+    ...readIdentity(value), attributes: readAttributes(value.attributes),
+    trainedSkills: readSkills(value.trainedSkills), tags: readTags(value.tags),
   };
 }
 
@@ -159,4 +193,8 @@ export function summon(card: CharacterCard): { servant: Scenario["servant"]; cha
     servant: { name, className, ability, background, assistSkills },
     character: { card, servantId, rosterVersion: characterOptions.rosterVersion },
   };
+}
+
+export function buildCharacter(input: unknown) {
+  return summon(confirmCharacter(input));
 }
